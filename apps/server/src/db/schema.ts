@@ -5,12 +5,32 @@ export const users = sqliteTable('users', {
   username: text('username').notNull().unique(),
   passwordHash: text('password_hash').notNull(),
   displayName: text('display_name').notNull(),
-  email: text('email').notNull().unique(),
+  email: text('email').unique(),
+  isAdmin: integer('is_admin', { mode: 'boolean' }).notNull().default(false),
   locationCity: text('location_city'),
   locationLat: real('location_lat'),
   locationLon: real('location_lon'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull()
+});
+
+export const passwordResetTokens = sqliteTable('password_reset_tokens', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  tokenHash: text('token_hash').notNull(),
+  expiresAt: text('expires_at').notNull(),
+  usedAt: text('used_at'),
+  createdAt: text('created_at').notNull()
+});
+
+export const serverLogs = sqliteTable('server_logs', {
+  id: text('id').primaryKey(),
+  level: text('level').notNull(), // info, warn, error
+  category: text('category').notNull(),
+  message: text('message').notNull(),
+  details: text('details'), // JSON string
+  userId: text('user_id'),
+  createdAt: text('created_at').notNull()
 });
 
 export const clothingItems = sqliteTable('clothing_items', {
@@ -35,6 +55,8 @@ export const clothingItems = sqliteTable('clothing_items', {
   minTempC: real('min_temp_c'),
   maxTempC: real('max_temp_c'),
   rainFriendly: integer('rain_friendly', { mode: 'boolean' }).notNull().default(false),
+  price: real('price'),
+  purchaseDate: text('purchase_date'),
   notes: text('notes'),
   lastWornAt: text('last_worn_at'),
   createdAt: text('created_at').notNull(),
@@ -63,7 +85,23 @@ export const wearLogs = sqliteTable('wear_logs', {
   date: text('date').notNull(), // YYYY-MM-DD
   status: text('status').notNull().default('planned'), // planned, worn, skipped
   notes: text('notes'),
+  eventTag: text('event_tag'),
+  photoUrl: text('photo_url'),
   confirmedAt: text('confirmed_at'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull()
+});
+
+export const trips = sqliteTable('trips', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  destination: text('destination').notNull(),
+  startDate: text('start_date').notNull(), // YYYY-MM-DD
+  endDate: text('end_date').notNull(),     // YYYY-MM-DD
+  itemIds: text('item_ids').notNull().default('[]'),
+  packedItemIds: text('packed_item_ids').notNull().default('[]'),
+  notes: text('notes'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull()
 });

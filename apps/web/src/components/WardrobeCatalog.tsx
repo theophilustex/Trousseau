@@ -10,17 +10,23 @@ import {
   AlertTriangle,
   Upload,
   Layers,
-  CheckCircle2
+  CheckCircle2,
+  TrendingDown,
+  DollarSign,
+  Award,
+  PieChart
 } from 'lucide-react';
 import {
   type ClothingItem,
   type ClothingCategory,
   type CreateClothingItemInput,
   type TemperatureUnit,
+  type WardrobeEconomics,
   ClothingCategories,
   DEFAULT_MAX_WEARS,
   formatTemp
 } from '@trousseau/shared';
+import { ApiClient } from '../api/client.js';
 
 interface WardrobeCatalogProps {
   items: ClothingItem[];
@@ -49,6 +55,8 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
   const [category, setCategory] = useState<ClothingCategory>('tops');
   const [brand, setBrand] = useState('');
   const [size, setSize] = useState('');
+  const [price, setPrice] = useState('');
+  const [purchaseDate, setPurchaseDate] = useState('');
   const [colorInput, setColorInput] = useState('#333333');
   const [colors, setColors] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState('');
@@ -62,6 +70,11 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
   const [actionLoading, setActionLoading] = useState<'wash' | 'delete' | null>(null);
   const [feedback, setFeedback] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [itemToDelete, setItemToDelete] = useState<ClothingItem | null>(null);
+
+  // Economics & Declutter state
+  const [isEconomicsOpen, setIsEconomicsOpen] = useState(false);
+  const [economics, setEconomics] = useState<WardrobeEconomics | null>(null);
+  const [isEconomicsLoading, setIsEconomicsLoading] = useState(false);
 
   useEffect(() => {
     if (feedback) {
@@ -100,6 +113,19 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
     }
   };
 
+  const openEconomicsModal = async () => {
+    setIsEconomicsOpen(true);
+    setIsEconomicsLoading(true);
+    try {
+      const res = await ApiClient.getWardrobeEconomics();
+      setEconomics(res.economics);
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Failed to load economics data' });
+    } finally {
+      setIsEconomicsLoading(false);
+    }
+  };
+
   const handleCategoryChange = (cat: ClothingCategory) => {
     setCategory(cat);
     setMaxWears(DEFAULT_MAX_WEARS[cat]);
@@ -135,7 +161,9 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
           colors,
           tags,
           maxWearsBeforeWash: maxWears,
-          rainFriendly
+          rainFriendly,
+          price: price ? parseFloat(price) : undefined,
+          purchaseDate: purchaseDate.trim() || undefined
         },
         selectedFile || undefined,
         removeBackground
@@ -145,6 +173,8 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
       setName('');
       setBrand('');
       setSize('');
+      setPrice('');
+      setPurchaseDate('');
       setColors([]);
       setTags([]);
       setSelectedFile(null);
@@ -200,13 +230,24 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={() => setIsAddModalOpen(true)}
-          className="flex items-center justify-center space-x-2 px-5 py-2.5 bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white text-white dark:text-stone-950 rounded-xl text-sm font-medium shadow-sm transition-all"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add Clothing Item</span>
-        </button>
+        <div className="flex items-center space-x-3">
+          <button
+            type="button"
+            onClick={openEconomicsModal}
+            className="flex items-center justify-center space-x-2 px-4 py-2.5 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 rounded-xl text-sm font-medium border border-stone-200 dark:border-stone-700 shadow-sm transition-all"
+          >
+            <TrendingDown className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <span>Economics & Insights</span>
+          </button>
+
+          <button
+            onClick={() => setIsAddModalOpen(true)}
+            className="flex items-center justify-center space-x-2 px-5 py-2.5 bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white text-white dark:text-stone-950 rounded-xl text-sm font-medium shadow-sm transition-all"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add Clothing Item</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter Toolbar */}
@@ -340,7 +381,20 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                     {item.category}
                   </span>
                   <h4 className="font-semibold text-stone-900 dark:text-stone-100 text-sm truncate">{item.name}</h4>
-                  {item.brand && <p className="text-xs text-stone-500 dark:text-stone-400 truncate">{item.brand}</p>}
+                  <div className="flex items-center justify-between text-xs">
+                    {item.brand ? (
+                      <p className="text-xs text-stone-500 dark:text-stone-400 truncate">{item.brand}</p>
+                    ) : <span />}
+                    {item.costPerWear !== null && item.costPerWear !== undefined && (
+                      <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${
+                        item.costPerWear <= 2
+                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                          : 'bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-400'
+                      }`} title="Cost Per Wear">
+                        ${item.costPerWear.toFixed(2)}/w
+                      </span>
+                    )}
+                  </div>
 
                   {/* Wears counter meter & Quick Actions */}
                   <div className="mt-2 pt-2 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between text-xs">
@@ -445,6 +499,22 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                   {activeItemDetail.rainFriendly ? 'Yes ☔' : 'No'}
                 </div>
               </div>
+              {activeItemDetail.price !== null && activeItemDetail.price !== undefined && (
+                <div>
+                  <span className="text-stone-500 dark:text-stone-400">Purchase Price:</span>
+                  <div className="font-mono font-bold text-sm text-stone-900 dark:text-stone-100">
+                    ${activeItemDetail.price.toFixed(2)}
+                  </div>
+                </div>
+              )}
+              {activeItemDetail.costPerWear !== null && activeItemDetail.costPerWear !== undefined && (
+                <div>
+                  <span className="text-stone-500 dark:text-stone-400">Cost Per Wear:</span>
+                  <div className="font-mono font-bold text-sm text-emerald-600 dark:text-emerald-400">
+                    ${activeItemDetail.costPerWear.toFixed(2)} / wear
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Actions */}
@@ -626,6 +696,35 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                 </div>
               </div>
 
+              {/* Purchase Details & Cost-Per-Wear Tracking */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1">
+                    Purchase Price ($) <span className="text-stone-400 font-normal">(optional)</span>
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="e.g. 65.00"
+                    value={price}
+                    onChange={(e) => setPrice(e.target.value)}
+                    className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-sm font-mono text-stone-900 dark:text-stone-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1">
+                    Purchase Date <span className="text-stone-400 font-normal">(optional)</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={purchaseDate}
+                    onChange={(e) => setPurchaseDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-sm text-stone-900 dark:text-stone-100"
+                  />
+                </div>
+              </div>
+
               {/* Wash Limit Threshold */}
               <div>
                 <label className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1">
@@ -710,6 +809,164 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Wardrobe Economics & Declutter Radar Modal */}
+      {isEconomicsOpen && (
+        <div className="fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-2xl w-full p-6 space-y-6 shadow-2xl max-h-[90vh] overflow-y-auto border border-stone-200 dark:border-stone-800 animate-in fade-in duration-200">
+            <div className="flex justify-between items-center border-b border-stone-100 dark:border-stone-800 pb-3">
+              <div className="flex items-center space-x-2">
+                <div className="w-8 h-8 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
+                  <TrendingDown className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl font-bold font-serif text-stone-900 dark:text-stone-100">Wardrobe Economics & Insights</h3>
+                  <p className="text-xs text-stone-500 dark:text-stone-400">Cost-per-wear value metrics, declutter radar, and closet palette</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setIsEconomicsOpen(false)}
+                className="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 font-bold p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            {isEconomicsLoading ? (
+              <div className="py-12 flex flex-col items-center justify-center space-y-3">
+                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-stone-900 dark:border-stone-100" />
+                <span className="text-xs text-stone-500">Calculating wardrobe value metrics...</span>
+              </div>
+            ) : economics ? (
+              <div className="space-y-6">
+                {/* 1. Top KPI Summary */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="p-4 bg-stone-50 dark:bg-stone-800/60 rounded-2xl border border-stone-200 dark:border-stone-700">
+                    <span className="text-xs font-semibold text-stone-500 dark:text-stone-400">Total Closet Value</span>
+                    <div className="text-2xl font-bold font-mono text-stone-900 dark:text-stone-100 mt-1">
+                      ${economics.totalInvestment.toFixed(2)}
+                    </div>
+                    <span className="text-[10px] text-stone-400">{economics.totalItemsWithPrice} priced items cataloged</span>
+                  </div>
+
+                  <div className="p-4 bg-emerald-50/60 dark:bg-emerald-950/30 rounded-2xl border border-emerald-200 dark:border-emerald-800">
+                    <span className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">Avg Cost-Per-Wear</span>
+                    <div className="text-2xl font-bold font-mono text-emerald-700 dark:text-emerald-400 mt-1">
+                      {economics.averageCostPerWear !== null ? `$${economics.averageCostPerWear.toFixed(2)}` : '--'}
+                    </div>
+                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400">Average cost per documented wear</span>
+                  </div>
+
+                  <div className="p-4 bg-amber-50/60 dark:bg-amber-950/30 rounded-2xl border border-amber-200 dark:border-amber-800">
+                    <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">Declutter Candidates</span>
+                    <div className="text-2xl font-bold font-mono text-amber-700 dark:text-amber-400 mt-1">
+                      {economics.declutterCandidates.length}
+                    </div>
+                    <span className="text-[10px] text-amber-700 dark:text-amber-400">Underutilized or unworn items</span>
+                  </div>
+                </div>
+
+                {/* 2. Color Distribution Bar */}
+                {economics.colorDistribution.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center space-x-1 text-xs font-bold text-stone-800 dark:text-stone-200">
+                      <PieChart className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                      <span>Closet Color Palette Distribution</span>
+                    </div>
+                    <div className="h-6 w-full rounded-xl overflow-hidden flex border border-stone-200 dark:border-stone-700">
+                      {economics.colorDistribution.map((c, idx) => (
+                        <div
+                          key={idx}
+                          style={{ width: `${Math.max(c.percentage, 5)}%`, backgroundColor: c.color }}
+                          title={`${c.color}: ${c.percentage}% (${c.count} items)`}
+                          className="h-full relative group cursor-pointer transition-all hover:opacity-80"
+                        />
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {economics.colorDistribution.map((c, idx) => (
+                        <span key={idx} className="flex items-center space-x-1 text-[11px] text-stone-600 dark:text-stone-300 bg-stone-100 dark:bg-stone-800 px-2 py-0.5 rounded-full border border-stone-200 dark:border-stone-700">
+                          <span className="w-2.5 h-2.5 rounded-full border border-black/10 inline-block" style={{ backgroundColor: c.color }} />
+                          <span className="font-mono">{c.percentage}%</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. Value Champions */}
+                <div className="space-y-2">
+                  <div className="flex items-center space-x-1.5 text-xs font-bold text-stone-800 dark:text-stone-200">
+                    <Award className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>Value Champions (Lowest Cost-Per-Wear)</span>
+                  </div>
+                  {economics.valueChampions.length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {economics.valueChampions.map((item) => (
+                        <div key={item.id} className="p-3 bg-stone-50 dark:bg-stone-800/60 rounded-xl border border-stone-200 dark:border-stone-700 flex items-center justify-between">
+                          <div className="flex items-center space-x-2 min-w-0">
+                            {item.thumbnailUrl || item.imageUrl ? (
+                              <img src={item.thumbnailUrl || item.imageUrl || ''} alt={item.name} className="w-9 h-9 object-contain rounded bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700" />
+                            ) : (
+                              <div className="w-9 h-9 rounded bg-stone-200 dark:bg-stone-700 text-[10px] flex items-center justify-center">👔</div>
+                            )}
+                            <div className="min-w-0">
+                              <h5 className="text-xs font-bold text-stone-900 dark:text-stone-100 truncate">{item.name}</h5>
+                              <span className="text-[10px] text-stone-500">{item.totalLifetimeWears} lifetime wears</span>
+                            </div>
+                          </div>
+                          <div className="text-right flex-shrink-0 ml-2">
+                            <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                              ${item.costPerWear?.toFixed(2)}
+                            </span>
+                            <div className="text-[9px] text-stone-400">cost / wear</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-stone-400 italic">No priced items with recorded wears yet.</p>
+                  )}
+                </div>
+
+                {/* 4. Declutter Radar */}
+                <div className="space-y-2">
+                  <div className="flex items-center space-x-1.5 text-xs font-bold text-amber-800 dark:text-amber-400">
+                    <AlertTriangle className="w-4 h-4 text-amber-600" />
+                    <span>Declutter & Underutilized Radar</span>
+                  </div>
+                  {economics.declutterCandidates.length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {economics.declutterCandidates.map((item) => (
+                        <div key={item.id} className="p-3 bg-stone-50 dark:bg-stone-800/60 rounded-xl border border-stone-200 dark:border-stone-700 flex items-center justify-between">
+                          <div className="flex items-center space-x-2 min-w-0">
+                            {item.thumbnailUrl || item.imageUrl ? (
+                              <img src={item.thumbnailUrl || item.imageUrl || ''} alt={item.name} className="w-9 h-9 object-contain rounded bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700" />
+                            ) : (
+                              <div className="w-9 h-9 rounded bg-stone-200 dark:bg-stone-700 text-[10px] flex items-center justify-center">👔</div>
+                            )}
+                            <div className="min-w-0">
+                              <h5 className="text-xs font-bold text-stone-900 dark:text-stone-100 truncate">{item.name}</h5>
+                              <span className="text-[10px] text-amber-700 dark:text-amber-400 font-medium">
+                                {item.totalLifetimeWears === 0 ? 'Never worn' : `Last worn: ${item.lastWornAt ? item.lastWornAt.split('T')[0] : 'Long ago'}`}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="text-[10px] uppercase font-bold text-stone-400 bg-stone-200/60 dark:bg-stone-700/60 px-1.5 py-0.5 rounded">
+                            {item.category}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-stone-400 italic">Your entire wardrobe is actively rotated!</p>
+                  )}
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       )}

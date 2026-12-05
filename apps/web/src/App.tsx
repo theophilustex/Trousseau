@@ -15,9 +15,13 @@ import { TodayPlanner } from './components/TodayPlanner.js';
 import { WardrobeCatalog } from './components/WardrobeCatalog.js';
 import { OutfitBuilder } from './components/OutfitBuilder.js';
 import { LaundryManager } from './components/LaundryManager.js';
+import { StyleCalendar } from './components/StyleCalendar.js';
+import { PackingPlanner } from './components/PackingPlanner.js';
 import { SocialFeedbackModal } from './components/SocialFeedbackModal.js';
 import { BackupModal } from './components/BackupModal.js';
 import { AuthModal } from './components/AuthModal.js';
+import { ChangePasswordModal } from './components/ChangePasswordModal.js';
+import { AdminPanel } from './components/AdminPanel.js';
 
 export const App: React.FC = () => {
   const [user, setUser] = useState<User | null>(null);
@@ -34,6 +38,7 @@ export const App: React.FC = () => {
   // Modals
   const [activeSocialOutfit, setActiveSocialOutfit] = useState<Outfit | null>(null);
   const [isBackupOpen, setIsBackupOpen] = useState(false);
+  const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
 
   // User & preferences
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -172,11 +177,28 @@ export const App: React.FC = () => {
     await loadAllData();
   };
 
-  const handleConfirmTodayWear = async (status: 'worn' | 'skipped', replacementOutfitId?: string) => {
+  const handleConfirmTodayWear = async (
+    status: 'worn' | 'skipped',
+    replacementOutfitId?: string,
+    eventTag?: string,
+    photoFile?: File
+  ) => {
+    let photoUrl: string | undefined;
+    if (photoFile) {
+      try {
+        const uploadRes = await ApiClient.uploadPhoto(photoFile, false);
+        photoUrl = uploadRes.imageUrl;
+      } catch (err) {
+        console.error('Failed to upload selfie:', err);
+      }
+    }
+
     if (todayLog) {
       await ApiClient.confirmWear(todayLog.id, {
         status,
-        replacementOutfitId
+        replacementOutfitId,
+        eventTag,
+        photoUrl
       });
     } else {
       // Find default or replacement outfit
@@ -188,7 +210,9 @@ export const App: React.FC = () => {
             outfitId: targetOutfit.id,
             itemIds: targetOutfit.itemIds,
             date: new Date().toISOString().split('T')[0],
-            status: 'worn'
+            status: 'worn',
+            eventTag,
+            photoUrl
           });
           setTodayLog(newLog.log);
         }
@@ -251,6 +275,7 @@ export const App: React.FC = () => {
         tempUnit={tempUnit}
         onToggleTempUnit={toggleTempUnit}
         onOpenBackup={() => setIsBackupOpen(true)}
+        onOpenChangePassword={() => setIsChangePasswordOpen(true)}
         onLogout={handleLogout}
       />
 
@@ -266,6 +291,24 @@ export const App: React.FC = () => {
             onPlanOutfit={handlePlanOutfit}
             onGoToOutfitBuilder={() => setCurrentTab('outfits')}
             onGoToWardrobe={() => setCurrentTab('wardrobe')}
+            onGoToLaundry={() => setCurrentTab('laundry')}
+          />
+        )}
+
+        {currentTab === 'calendar' && (
+          <StyleCalendar
+            outfits={outfits}
+            items={items}
+            tempUnit={tempUnit}
+            onRefresh={loadAllData}
+          />
+        )}
+
+        {currentTab === 'packing' && (
+          <PackingPlanner
+            items={items}
+            onWashItem={handleWashItem}
+            onRefresh={loadAllData}
           />
         )}
 
@@ -297,6 +340,10 @@ export const App: React.FC = () => {
             onWashAll={handleWashAllDirty}
           />
         )}
+
+        {currentTab === 'admin' && user.isAdmin && (
+          <AdminPanel currentUser={user} />
+        )}
       </main>
 
       {/* Social Feedback / Rating Modal */}
@@ -315,6 +362,12 @@ export const App: React.FC = () => {
         isOpen={isBackupOpen}
         onClose={() => setIsBackupOpen(false)}
         onRestored={loadAllData}
+      />
+
+      {/* Change Password Modal */}
+      <ChangePasswordModal
+        isOpen={isChangePasswordOpen}
+        onClose={() => setIsChangePasswordOpen(false)}
       />
     </div>
   );

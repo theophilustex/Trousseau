@@ -7,6 +7,9 @@ import { WearLogService } from './services/wear-logs.js';
 import { SocialService } from './services/social.js';
 import { RecommendationService } from './services/recommendations.js';
 import { BackupService } from './services/backup.js';
+import { TripService } from './services/trips.js';
+import { BriefingService } from './services/briefing.js';
+import { ServerLogService } from './services/logger.js';
 
 describe('Trousseau Core Engine Tests', () => {
   let userId: string;
@@ -198,5 +201,193 @@ describe('Trousseau Core Engine Tests', () => {
     const importResult = await BackupService.importUserData(userId, zipBuffer);
     expect(importResult.restoredItems).toBeGreaterThanOrEqual(3);
     expect(importResult.restoredOutfits).toBeGreaterThanOrEqual(1);
+  });
+
+  it('9. Computes Cost-Per-Wear (CPW) and Wardrobe Economics analytics', async () => {
+    // Update shirt with price $60
+    await ClothingItemService.update(userId, topItemId, {
+      price: 60,
+      purchaseDate: '2026-01-15'
+    });
+
+    const shirt = await ClothingItemService.getById(userId, topItemId);
+    expect(shirt?.price).toBe(60);
+    // Lifetime wears is 2 from test 4
+    expect(shirt?.totalLifetimeWears).toBe(2);
+    // CPW = 60 / 2 = 30
+    expect(shirt?.costPerWear).toBe(30);
+
+    const economics = await ClothingItemService.getWardrobeEconomics(userId);
+    expect(economics.totalInvestment).toBeGreaterThanOrEqual(60);
+    expect(economics.totalItemsWithPrice).toBeGreaterThanOrEqual(1);
+    expect(economics.averageCostPerWear).toBe(30);
+    expect(economics.valueChampions.length).toBeGreaterThanOrEqual(1);
+    expect(economics.colorDistribution.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('10. Creates trips and generates smart capsule packing recommendations', async () => {
+    // Generate capsule for 3-day trip
+    const capsule = await TripService.generateCapsule(userId, 3, 'casual');
+    expect(capsule.tripDurationDays).toBe(3);
+    expect(capsule.recommendedItems.length).toBeGreaterThanOrEqual(2);
+    expect(typeof capsule.dirtyItemCount).toBe('number');
+    expect(capsule.rationale).toContain('Capsule designed');
+
+    // Create a trip
+    const trip = await TripService.create(userId, {
+      name: 'Weekend Getaway',
+      destination: 'Boston, MA',
+      startDate: '2026-12-05',
+      endDate: '2026-12-07',
+      itemIds: [topItemId, bottomItemId],
+      packedItemIds: [topItemId]
+    });
+
+    expect(trip.id).toBeDefined();
+    expect(trip.name).toBe('Weekend Getaway');
+    expect(trip.packedItemIds).toContain(topItemId);
+
+    // Update packed status
+    const updatedTrip = await TripService.update(userId, trip.id, {
+      packedItemIds: [topItemId, bottomItemId]
+    });
+    expect(updatedTrip.packedItemIds.length).toBe(2);
+  });
+
+  it('11. Applies "Don\'t Repeat" rules for recurring context tags', async () => {
+    // Log wearing outfit for "Work"
+    await WearLogService.create(userId, {
+      outfitId,
+      itemIds: [topItemId, bottomItemId],
+      date: '2026-11-24',
+      status: 'worn',
+      eventTag: 'Work'
+    });
+
+    // Check recommendations with eventTag: 'Work'
+    const recs = await RecommendationService.getRecommendations(userId, {
+      eventTag: 'Work'
+    });
+
+    const recommendedOutfit = recs.find(r => r.outfit.id === outfitId);
+    if (recommendedOutfit) {
+      // Must include recency penalty and mention recently worn to Work
+      expect(recommendedOutfit.reason.toLowerCase()).toContain('recently worn to work');
+    }
+  });
+
+  it('12. Assembles personalized Morning Daily Briefing', async () => {
+    const briefing = await BriefingService.getDailyBriefing(userId);
+    expect(briefing.date).toBeDefined();
+    expect(briefing.greeting).toContain('Good morning');
+    expect(briefing.weatherSummary).toBeDefined();
+    expect(typeof briefing.laundryAlertCount).toBe('number');
+    expect(briefing.markdownSummary).toContain('Good Morning');
+  });
+
+  it('13. Allows registering multiple accounts without providing an email', async () => {
+    const u1 = await AuthService.register({
+      username: `noemail_a_${Date.now()}`,
+      displayName: 'No Email A',
+      password: 'Password123!'
+    });
+    expect(u1.email).toBeNull();
+
+    const u2 = await AuthService.register({
+      username: `noemail_b_${Date.now()}`,
+      displayName: 'No Email B',
+      email: '',
+      password: 'Password123!'
+    });
+    expect(u2.email).toBeNull();
+
+    const loggedIn = await AuthService.login({
+      usernameOrEmail: u1.username,
+      password: 'Password123!'
+    });
+    expect(loggedIn.id).toBe(u1.id);
+  });
+
+  it('14. Supports self-service password change and reset-code password recovery', async () => {
+    const uname = `pwreset_${Date.now()}`;
+    const user = await AuthService.register({
+      username: uname,
+      displayName: 'PW Tester',
+      password: 'OldPassword123!'
+    });
+
+    // Change password with wrong current password should fail
+    await expect(
+      AuthService.changePassword(user.id, 'WrongPassword!', 'NewPassword123!')
+    ).rejects.toThrow('Current password is incorrect');
+
+    // Change password with correct current password
+    await AuthService.changePassword(user.id, 'OldPassword123!', 'MidPassword123!');
+    await expect(
+      AuthService.login({ usernameOrEmail: uname, password: 'OldPassword123!' })
+    ).rejects.toThrow('Invalid username/email or password');
+
+    const afterChange = await AuthService.login({ usernameOrEmail: uname, password: 'MidPassword123!' });
+    expect(afterChange.id).toBe(user.id);
+
+    // Forgot password -> code logged in ServerLogService
+    const reqRes = await AuthService.requestPasswordReset(uname);
+    expect(reqRes.requested).toBe(true);
+
+    const { logs } = ServerLogService.list({ category: 'auth', search: uname, limit: 10 });
+    const resetLog = logs.find((l) => l.details && typeof l.details.resetCode === 'string');
+    expect(resetLog).toBeDefined();
+    const code = resetLog!.details!.resetCode as string;
+
+    // Reset password using code
+    await AuthService.resetPasswordWithCode(uname, code, 'RecoveredPass123!');
+    const afterReset = await AuthService.login({ usernameOrEmail: uname, password: 'RecoveredPass123!' });
+    expect(afterReset.id).toBe(user.id);
+
+    // Reusing the same code must fail
+    await expect(
+      AuthService.resetPasswordWithCode(uname, code, 'AnotherPass123!')
+    ).rejects.toThrow('Invalid or already used reset code');
+  });
+
+  it('15. Supports admin user management, password reset, and server log viewing', async () => {
+    // Ensure we have an admin user
+    const allUsers = await AuthService.listUsers();
+    const admin = allUsers.find((u) => u.isAdmin);
+    expect(admin).toBeDefined();
+
+    const targetName = `managed_${Date.now()}`;
+    const target = await AuthService.register({
+      username: targetName,
+      displayName: 'Managed User',
+      password: 'InitialPassword1!'
+    });
+
+    // Admin resets target user's password
+    const resetUser = await AuthService.adminResetPassword(admin!.id, target.id, 'AdminSetPass123!');
+    expect(resetUser.id).toBe(target.id);
+
+    const loggedIn = await AuthService.login({
+      usernameOrEmail: targetName,
+      password: 'AdminSetPass123!'
+    });
+    expect(loggedIn.id).toBe(target.id);
+
+    // Admin promotes & demotes target user
+    const promoted = await AuthService.adminSetRole(admin!.id, target.id, true);
+    expect(promoted.isAdmin).toBe(true);
+    const demoted = await AuthService.adminSetRole(admin!.id, target.id, false);
+    expect(demoted.isAdmin).toBe(false);
+
+    // Admin cannot demote themselves
+    await expect(
+      AuthService.adminSetRole(admin!.id, admin!.id, false)
+    ).rejects.toThrow('cannot remove your own admin');
+
+    // Error logging and log querying
+    ServerLogService.error('error', 'Simulated error for admin log viewer test', { code: 'E_TEST' }, admin!.id);
+    const errLogs = ServerLogService.list({ level: 'error', search: 'Simulated error' });
+    expect(errLogs.total).toBeGreaterThanOrEqual(1);
+    expect(errLogs.logs[0].details?.code).toBe('E_TEST');
   });
 });

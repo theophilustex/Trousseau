@@ -4,11 +4,15 @@ import {
   Sparkles,
   WashingMachine,
   Layers,
+  Calendar,
+  Luggage,
   DownloadCloud,
   LogOut,
   Sun,
   Moon,
-  CloudRain
+  CloudRain,
+  Shield,
+  KeyRound
 } from 'lucide-react';
 import type { User, WeatherForecast, TemperatureUnit } from '@trousseau/shared';
 import { formatTemp } from '@trousseau/shared';
@@ -24,6 +28,7 @@ interface NavbarProps {
   tempUnit: TemperatureUnit;
   onToggleTempUnit: () => void;
   onOpenBackup: () => void;
+  onOpenChangePassword: () => void;
   onLogout: () => void;
 }
 
@@ -38,10 +43,13 @@ export const Navbar: React.FC<NavbarProps> = ({
   tempUnit,
   onToggleTempUnit,
   onOpenBackup,
+  onOpenChangePassword,
   onLogout
 }) => {
   const tabs = [
     { id: 'today', label: "Today's Outfit", icon: Sparkles },
+    { id: 'calendar', label: 'Calendar & OOTD', icon: Calendar },
+    { id: 'packing', label: 'Packing & Trips', icon: Luggage },
     { id: 'wardrobe', label: 'Wardrobe', icon: Shirt },
     { id: 'outfits', label: 'Outfits', icon: Layers },
     {
@@ -49,7 +57,8 @@ export const Navbar: React.FC<NavbarProps> = ({
       label: 'Laundry Bin',
       icon: WashingMachine,
       badge: laundryCount > 0 ? laundryCount : undefined
-    }
+    },
+    ...(user?.isAdmin ? [{ id: 'admin', label: 'Admin', icon: Shield }] : [])
   ];
 
   return (
@@ -145,12 +154,19 @@ export const Navbar: React.FC<NavbarProps> = ({
               <DownloadCloud className="w-4 h-4" />
             </button>
 
-            {/* User & Sign Out */}
+            {/* User, Change Password & Sign Out */}
             {user && (
-              <div className="flex items-center space-x-2 pl-2 border-l border-stone-200 dark:border-stone-700">
-                <span className="hidden sm:inline text-xs font-medium text-stone-700 dark:text-stone-300">
+              <div className="flex items-center space-x-1.5 pl-2 border-l border-stone-200 dark:border-stone-700">
+                <span className="hidden sm:inline text-xs font-medium text-stone-700 dark:text-stone-300 mr-0.5">
                   {user.displayName}
                 </span>
+                <button
+                  onClick={onOpenChangePassword}
+                  title="Change Password"
+                  className="p-1.5 text-stone-500 hover:text-amber-700 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-lg transition-colors"
+                >
+                  <KeyRound className="w-4 h-4" />
+                </button>
                 <button
                   onClick={onLogout}
                   title="Sign Out"

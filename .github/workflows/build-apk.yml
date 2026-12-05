@@ -52,6 +52,15 @@ jobs:
         working-directory: apps/mobile
         run: npx expo prebuild --platform android --clean --no-install
 
+      - name: Verify cleartext HTTP support in AndroidManifest
+        working-directory: apps/mobile/android
+        run: |
+          MANIFEST="app/src/main/AndroidManifest.xml"
+          if ! grep -q 'android:usesCleartextTraffic="true"' "$MANIFEST"; then
+            sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
+          fi
+          grep 'usesCleartextTraffic' "$MANIFEST"
+
       - name: Configure standalone release signing
         working-directory: apps/mobile/android
         run: |

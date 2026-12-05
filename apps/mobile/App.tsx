@@ -44,6 +44,40 @@ interface Outfit {
 import * as SecureStore from 'expo-secure-store';
 import { formatTemp, type TemperatureUnit } from '@trousseau/shared';
 
+type MobileAuthMode = 'login' | 'register' | 'reset';
+
+function normalizeServerUrl(raw: string): { url: string; warning?: string; error?: string } {
+  let trimmed = raw.trim();
+  if (!trimmed) {
+    return { url: '', error: 'Please enter your Trousseau server URL (e.g. http://192.168.1.50:4000).' };
+  }
+
+  if (!/^https?:\/\//i.test(trimmed)) {
+    trimmed = `http://${trimmed}`;
+  }
+
+  // Strip trailing slashes and accidental /api suffix
+  trimmed = trimmed.replace(/\/+$/, '').replace(/\/api$/i, '');
+
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+      return {
+        url: trimmed,
+        warning:
+          'localhost / 127.0.0.1 points to your phone itself, not your server. Use your server LAN IP (e.g. http://192.168.1.50:4000) or domain name.'
+      };
+    }
+    return { url: trimmed };
+  } catch {
+    return {
+      url: trimmed,
+      error: `Invalid server URL "${raw.trim()}". Use format http://192.168.1.50:4000 or https://yourdomain.com.`
+    };
+  }
+}
+
 export default function App() {
   const [serverUrl, setServerUrl] = useState('');
   const [token, setToken] = useState('');
@@ -54,9 +88,28 @@ export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [tempUnit, setTempUnit] = useState<TemperatureUnit>('C');
 
-  // Auth inputs
+  // Auth inputs & mode
+  const [authMode, setAuthMode] = useState<MobileAuthMode>('login');
   const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  // Forgot / Reset password inputs
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [resetCodeRequested, setResetCodeRequested] = useState(false);
+
+  // Change password modal (logged in)
+  const [isChangePwVisible, setIsChangePwVisible] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [changePwError, setChangePwError] = useState<string | null>(null);
+  const [changePwLoading, setChangePwLoading] = useState(false);
 
   // Daily State
   const [weather, setWeather] = useState<WeatherData | null>(null);
@@ -87,57 +140,309 @@ export default function App() {
   }, []);
 
   const apiRequest = async (path: string, options: any = {}, overrideToken?: string, overrideUrl?: string) => {
-    const activeUrl = overrideUrl || serverUrl;
-    const cleanUrl = activeUrl.replace(/\/+$/, '');
+    const normalized = normalizeServerUrl(overrideUrl || serverUrl);
+    if (normalized.error) {
+      throw new Error(normalized.error);
+    }
+
+    const fullUrl = `${normalized.url}${path}`;
     const activeToken = overrideToken || token;
     const headers = {
+      Accept: 'application/json',
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
       ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
       ...(options.headers || {})
     };
 
-    const res = await fetch(`${cleanUrl}${path}`, {
-      ...options,
-      headers
-    });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(err.error || `HTTP ${res.status}`);
+    let res: Response;
+    try {
+      res = await fetch(fullUrl, {
+        ...options,
+        headers,
+        signal: controller.signal
+      });
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw new Error(
+          `Request timed out after 12s connecting to ${fullUrl}. Check that your Trousseau server is running and reachable from this device.`
+        );
+      }
+
+      const rawMsg = err?.message || 'Network request failed';
+      const hints: string[] = [];
+      if (normalized.warning) {
+        hints.push(normalized.warning);
+      } else {
+        hints.push('Verify the server IP/hostname and port (default 4000).');
+        hints.push('Ensure your phone is on the same Wi-Fi/VPN as the server and port 4000 is open in your firewall.');
+        if (normalized.url.startsWith('https://')) {
+          hints.push('If using HTTPS, make sure the SSL certificate is valid and trusted by your device.');
+        }
+      }
+      throw new Error(`Could not reach ${fullUrl} (${rawMsg}). ${hints.join(' ')}`);
+    } finally {
+      clearTimeout(timeoutId);
     }
 
-    return res.json();
+    const rawText = await res.text();
+    let parsedBody: any = null;
+    if (rawText) {
+      try {
+        parsedBody = JSON.parse(rawText);
+      } catch {
+        parsedBody = null;
+      }
+    }
+
+    if (!res.ok) {
+      const serverMsg =
+        parsedBody?.error ||
+        parsedBody?.message ||
+        (rawText && !rawText.trim().startsWith('<') ? rawText.slice(0, 160) : res.statusText) ||
+        'Request failed';
+
+      if (res.status === 404) {
+        throw new Error(`HTTP 404 from ${fullUrl}: ${serverMsg}. Verify this URL points to your Trousseau server.`);
+      }
+      throw new Error(`HTTP ${res.status}: ${serverMsg}`);
+    }
+
+    if (rawText && parsedBody === null) {
+      throw new Error(
+        `Server at ${fullUrl} returned a non-JSON response (HTTP ${res.status}). Check that you entered the Trousseau server URL and not a proxy error page.`
+      );
+    }
+
+    return parsedBody ?? {};
+  };
+
+  const handleTestConnection = async () => {
+    setAuthError(null);
+    setAuthNotice(null);
+    const normalized = normalizeServerUrl(serverUrl);
+    if (normalized.error) {
+      setAuthError(normalized.error);
+      return;
+    }
+    setServerUrl(normalized.url);
+    setIsLoading(true);
+    try {
+      const health = await apiRequest('/api/health', {}, '', normalized.url);
+      setAuthNotice(`Connected to ${health.app || 'Trousseau'} v${health.version || '0.1.0'} at ${normalized.url}`);
+    } catch (err: any) {
+      setAuthError(err.message || 'Unable to reach server.');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleLogin = async () => {
-    if (!serverUrl.trim()) {
-      Alert.alert('Required', 'Please enter your Trousseau server URL (e.g. http://192.168.1.50:4000).');
+    setAuthError(null);
+    setAuthNotice(null);
+    const normalized = normalizeServerUrl(serverUrl);
+    if (normalized.error) {
+      setAuthError(normalized.error);
       return;
     }
-    if (!username.trim() || !password.trim()) {
-      Alert.alert('Required', 'Please enter your username and password.');
+    if (!username.trim() || !password) {
+      setAuthError('Please enter your username/email and password.');
       return;
     }
 
+    setServerUrl(normalized.url);
     setIsLoading(true);
     try {
-      const data = await apiRequest('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({
-          usernameOrEmail: username.trim(),
-          password: password.trim()
-        })
-      });
+      const data = await apiRequest(
+        '/api/auth/login',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            usernameOrEmail: username.trim(),
+            password
+          })
+        },
+        '',
+        normalized.url
+      );
 
       setToken(data.token);
       setIsConnected(true);
-      await SecureStore.setItemAsync('trousseau_server_url', serverUrl.trim());
+      await SecureStore.setItemAsync('trousseau_server_url', normalized.url);
       await SecureStore.setItemAsync('trousseau_token', data.token);
-      await loadDashboardData(data.token);
+      await loadDashboardData(data.token, normalized.url);
     } catch (err: any) {
-      Alert.alert('Connection Failed', err.message || 'Unable to connect to your Trousseau server.');
+      const msg = err.message || 'Unable to connect to your Trousseau server.';
+      setAuthError(msg);
+      Alert.alert('Sign In Failed', msg);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleRegister = async () => {
+    setAuthError(null);
+    setAuthNotice(null);
+    const normalized = normalizeServerUrl(serverUrl);
+    if (normalized.error) {
+      setAuthError(normalized.error);
+      return;
+    }
+    if (!username.trim() || password.length < 8) {
+      setAuthError('Please enter a username (min 3 chars) and password (min 8 chars).');
+      return;
+    }
+
+    setServerUrl(normalized.url);
+    setIsLoading(true);
+    try {
+      const trimmedEmail = email.trim();
+      const data = await apiRequest(
+        '/api/auth/register',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            username: username.trim(),
+            displayName: (displayName || username).trim(),
+            ...(trimmedEmail ? { email: trimmedEmail } : {}),
+            password
+          })
+        },
+        '',
+        normalized.url
+      );
+
+      setToken(data.token);
+      setIsConnected(true);
+      await SecureStore.setItemAsync('trousseau_server_url', normalized.url);
+      await SecureStore.setItemAsync('trousseau_token', data.token);
+      await loadDashboardData(data.token, normalized.url);
+    } catch (err: any) {
+      const msg = err.message || 'Unable to create account.';
+      setAuthError(msg);
+      Alert.alert('Registration Failed', msg);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleRequestResetCode = async () => {
+    setAuthError(null);
+    setAuthNotice(null);
+    const normalized = normalizeServerUrl(serverUrl);
+    if (normalized.error) {
+      setAuthError(normalized.error);
+      return;
+    }
+    if (!username.trim()) {
+      setAuthError('Please enter your username or email.');
+      return;
+    }
+
+    setServerUrl(normalized.url);
+    setIsLoading(true);
+    try {
+      const res = await apiRequest(
+        '/api/auth/forgot-password',
+        {
+          method: 'POST',
+          body: JSON.stringify({ usernameOrEmail: username.trim() })
+        },
+        '',
+        normalized.url
+      );
+      setResetCodeRequested(true);
+      setAuthNotice(res.message);
+    } catch (err: any) {
+      setAuthError(err.message || 'Failed to request reset code.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleConfirmResetPassword = async () => {
+    setAuthError(null);
+    setAuthNotice(null);
+    const normalized = normalizeServerUrl(serverUrl);
+    if (normalized.error) {
+      setAuthError(normalized.error);
+      return;
+    }
+    if (!username.trim() || !resetCode.trim()) {
+      setAuthError('Please enter your username/email and reset code.');
+      return;
+    }
+    if (resetNewPassword.length < 8) {
+      setAuthError('New password must be at least 8 characters.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setAuthError('New passwords do not match.');
+      return;
+    }
+
+    setServerUrl(normalized.url);
+    setIsLoading(true);
+    try {
+      const res = await apiRequest(
+        '/api/auth/reset-password',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            usernameOrEmail: username.trim(),
+            resetCode: resetCode.trim(),
+            newPassword: resetNewPassword
+          })
+        },
+        '',
+        normalized.url
+      );
+      setResetCode('');
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      setResetCodeRequested(false);
+      setPassword('');
+      setAuthMode('login');
+      setAuthNotice(res.message || 'Password reset successfully. You can now sign in.');
+    } catch (err: any) {
+      setAuthError(err.message || 'Failed to reset password.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleChangePassword = async () => {
+    setChangePwError(null);
+    if (!currentPassword) {
+      setChangePwError('Please enter your current password.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setChangePwError('New password must be at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setChangePwError('New passwords do not match.');
+      return;
+    }
+
+    setChangePwLoading(true);
+    try {
+      await apiRequest('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword })
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setIsChangePwVisible(false);
+      Alert.alert('Password Updated', 'Your password has been changed successfully.');
+    } catch (err: any) {
+      setChangePwError(err.message || 'Failed to update password.');
+    } finally {
+      setChangePwLoading(false);
     }
   };
 
@@ -269,64 +574,221 @@ export default function App() {
     }
   };
 
-  // Render Login screen if not connected
+  // Render Login / Register / Reset screen if not connected
   if (!isConnected) {
+    const switchAuthMode = (next: MobileAuthMode) => {
+      setAuthMode(next);
+      setAuthError(null);
+      setAuthNotice(null);
+      if (next !== 'reset') {
+        setResetCodeRequested(false);
+      }
+    };
+
     return (
       <SafeAreaView style={styles.container}>
         <StatusBar barStyle="dark-content" />
-        <View style={styles.loginCard}>
-          <Text style={styles.brandTitle}>Trousseau</Text>
-          <Text style={styles.brandSubtitle}>Companion Mobile App</Text>
-
-          <View style={styles.inputGroup}>
-            <Text style={styles.label}>Server URL (IP or Hostname)</Text>
-            <TextInput
-              style={styles.input}
-              value={serverUrl}
-              onChangeText={setServerUrl}
-              placeholder="http://192.168.1.50:4000"
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            <Text style={{ fontSize: 11, color: '#78716c', marginTop: 4 }}>
-              Enter your self-hosted URL (e.g. http://192.168.1.X:4000 for local Wi-Fi, or https://yourdomain.com).
+        <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center' }} keyboardShouldPersistTaps="handled">
+          <View style={styles.loginCard}>
+            <Text style={styles.brandTitle}>Trousseau</Text>
+            <Text style={styles.brandSubtitle}>
+              {authMode === 'reset'
+                ? 'Reset Your Password'
+                : authMode === 'register'
+                ? 'Create Account'
+                : 'Companion Mobile App'}
             </Text>
-          </View>
 
-          <View style={styles.inputGroup}>
-            <Text style={styles.label}>Username</Text>
-            <TextInput
-              style={styles.input}
-              value={username}
-              onChangeText={setUsername}
-              placeholder="Username"
-              autoCapitalize="none"
-            />
-          </View>
-
-          <View style={styles.inputGroup}>
-            <Text style={styles.label}>Password</Text>
-            <TextInput
-              style={styles.input}
-              value={password}
-              onChangeText={setPassword}
-              placeholder="Password"
-              secureTextEntry
-            />
-          </View>
-
-          <TouchableOpacity
-            style={styles.primaryButton}
-            onPress={handleLogin}
-            disabled={isLoading}
-          >
-            {isLoading ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <Text style={styles.primaryButtonText}>Connect to Server</Text>
+            {authError && (
+              <View style={styles.errorBanner}>
+                <Text style={styles.errorBannerText}>{authError}</Text>
+              </View>
             )}
-          </TouchableOpacity>
-        </View>
+
+            {authNotice && (
+              <View style={styles.noticeBanner}>
+                <Text style={styles.noticeBannerText}>{authNotice}</Text>
+              </View>
+            )}
+
+            <View style={styles.inputGroup}>
+              <View style={styles.labelRow}>
+                <Text style={styles.label}>Server URL (IP or Hostname)</Text>
+                <TouchableOpacity onPress={handleTestConnection} disabled={isLoading}>
+                  <Text style={styles.inlineLink}>Test Connection</Text>
+                </TouchableOpacity>
+              </View>
+              <TextInput
+                style={styles.input}
+                value={serverUrl}
+                onChangeText={setServerUrl}
+                placeholder="http://192.168.1.50:4000"
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+              />
+              <Text style={{ fontSize: 11, color: '#78716c', marginTop: 4 }}>
+                Enter your self-hosted URL (e.g. http://192.168.1.X:4000 for local Wi-Fi, or https://yourdomain.com).
+              </Text>
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>
+                {authMode === 'register' ? 'Username' : 'Username or Email'}
+              </Text>
+              <TextInput
+                style={styles.input}
+                value={username}
+                onChangeText={setUsername}
+                placeholder={authMode === 'register' ? 'Username (min 3 chars)' : 'Username or email'}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+            </View>
+
+            {authMode === 'register' && (
+              <>
+                <View style={styles.inputGroup}>
+                  <Text style={styles.label}>Display Name</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={displayName}
+                    onChangeText={setDisplayName}
+                    placeholder="e.g. Alex"
+                  />
+                </View>
+
+                <View style={styles.inputGroup}>
+                  <Text style={styles.label}>Email (optional)</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={email}
+                    onChangeText={setEmail}
+                    placeholder="alex@example.com (optional)"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="email-address"
+                  />
+                </View>
+              </>
+            )}
+
+            {authMode !== 'reset' && (
+              <View style={styles.inputGroup}>
+                <View style={styles.labelRow}>
+                  <Text style={styles.label}>
+                    Password {authMode === 'register' ? '(min 8 chars)' : ''}
+                  </Text>
+                  {authMode === 'login' && (
+                    <TouchableOpacity onPress={() => switchAuthMode('reset')}>
+                      <Text style={styles.inlineLink}>Forgot password?</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+                <TextInput
+                  style={styles.input}
+                  value={password}
+                  onChangeText={setPassword}
+                  placeholder="Password"
+                  secureTextEntry
+                />
+              </View>
+            )}
+
+            {authMode === 'reset' && resetCodeRequested && (
+              <>
+                <View style={styles.inputGroup}>
+                  <Text style={styles.label}>Reset Code</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={resetCode}
+                    onChangeText={setResetCode}
+                    placeholder="e.g. A3F9-K2M8"
+                    autoCapitalize="characters"
+                    autoCorrect={false}
+                  />
+                </View>
+
+                <View style={styles.inputGroup}>
+                  <Text style={styles.label}>New Password (min 8 chars)</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={resetNewPassword}
+                    onChangeText={setResetNewPassword}
+                    placeholder="New password"
+                    secureTextEntry
+                  />
+                </View>
+
+                <View style={styles.inputGroup}>
+                  <Text style={styles.label}>Confirm New Password</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={resetConfirmPassword}
+                    onChangeText={setResetConfirmPassword}
+                    placeholder="Confirm new password"
+                    secureTextEntry
+                  />
+                </View>
+              </>
+            )}
+
+            <TouchableOpacity
+              style={styles.primaryButton}
+              onPress={
+                authMode === 'login'
+                  ? handleLogin
+                  : authMode === 'register'
+                  ? handleRegister
+                  : resetCodeRequested
+                  ? handleConfirmResetPassword
+                  : handleRequestResetCode
+              }
+              disabled={isLoading}
+            >
+              {isLoading ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.primaryButtonText}>
+                  {authMode === 'login'
+                    ? 'Connect to Server'
+                    : authMode === 'register'
+                    ? 'Create Account'
+                    : resetCodeRequested
+                    ? 'Reset Password'
+                    : 'Request Reset Code'}
+                </Text>
+              )}
+            </TouchableOpacity>
+
+            {authMode === 'reset' && !resetCodeRequested && (
+              <TouchableOpacity
+                style={styles.secondaryLinkBtn}
+                onPress={() => setResetCodeRequested(true)}
+              >
+                <Text style={styles.secondaryLinkText}>Already have a reset code? Enter it now</Text>
+              </TouchableOpacity>
+            )}
+
+            <View style={styles.authFooter}>
+              {authMode === 'reset' ? (
+                <TouchableOpacity onPress={() => switchAuthMode('login')}>
+                  <Text style={styles.inlineLink}>← Back to Sign In</Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  onPress={() => switchAuthMode(authMode === 'register' ? 'login' : 'register')}
+                >
+                  <Text style={styles.inlineLink}>
+                    {authMode === 'register'
+                      ? 'Already have an account? Sign In'
+                      : "Don't have an account? Create one"}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+        </ScrollView>
       </SafeAreaView>
     );
   }
@@ -443,12 +905,25 @@ export default function App() {
           </View>
         )}
 
-        <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 16, marginTop: 10 }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', gap: 12, marginTop: 10 }}>
           <TouchableOpacity
             style={styles.refreshButton}
             onPress={() => loadDashboardData()}
           >
             <Text style={[styles.refreshText, isDark && styles.subtextDark]}>↻ Sync</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.refreshButton}
+            onPress={() => {
+              setChangePwError(null);
+              setCurrentPassword('');
+              setNewPassword('');
+              setConfirmNewPassword('');
+              setIsChangePwVisible(true);
+            }}
+          >
+            <Text style={[styles.refreshText, isDark && styles.subtextDark]}>🔑 Reset Password</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -464,6 +939,78 @@ export default function App() {
           </TouchableOpacity>
         </View>
       </ScrollView>
+
+      {/* Change Password Modal */}
+      <Modal
+        visible={isChangePwVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setIsChangePwVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Reset / Change Password</Text>
+              <TouchableOpacity onPress={() => setIsChangePwVisible(false)}>
+                <Text style={styles.closeText}>Close</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ paddingTop: 14 }}>
+              {changePwError && (
+                <View style={styles.errorBanner}>
+                  <Text style={styles.errorBannerText}>{changePwError}</Text>
+                </View>
+              )}
+
+              <View style={styles.inputGroup}>
+                <Text style={styles.label}>Current Password</Text>
+                <TextInput
+                  style={styles.input}
+                  value={currentPassword}
+                  onChangeText={setCurrentPassword}
+                  placeholder="Current password"
+                  secureTextEntry
+                />
+              </View>
+
+              <View style={styles.inputGroup}>
+                <Text style={styles.label}>New Password (min 8 chars)</Text>
+                <TextInput
+                  style={styles.input}
+                  value={newPassword}
+                  onChangeText={setNewPassword}
+                  placeholder="New password"
+                  secureTextEntry
+                />
+              </View>
+
+              <View style={styles.inputGroup}>
+                <Text style={styles.label}>Confirm New Password</Text>
+                <TextInput
+                  style={styles.input}
+                  value={confirmNewPassword}
+                  onChangeText={setConfirmNewPassword}
+                  placeholder="Confirm new password"
+                  secureTextEntry
+                />
+              </View>
+
+              <TouchableOpacity
+                style={styles.primaryButton}
+                onPress={handleChangePassword}
+                disabled={changePwLoading}
+              >
+                {changePwLoading ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <Text style={styles.primaryButtonText}>Update Password</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Outfit Swapper Modal */}
       <Modal
@@ -858,5 +1405,58 @@ const styles = StyleSheet.create({
   },
   toggleBtnTextDark: {
     color: '#fafaf9'
+  },
+  labelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6
+  },
+  inlineLink: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#b45309'
+  },
+  secondaryLinkBtn: {
+    marginTop: 12,
+    alignItems: 'center'
+  },
+  secondaryLinkText: {
+    fontSize: 12,
+    color: '#78716c',
+    fontWeight: '500'
+  },
+  authFooter: {
+    marginTop: 18,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: '#f5f5f4',
+    alignItems: 'center'
+  },
+  errorBanner: {
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 14
+  },
+  errorBannerText: {
+    color: '#b91c1c',
+    fontSize: 12,
+    lineHeight: 17
+  },
+  noticeBanner: {
+    backgroundColor: '#ecfdf5',
+    borderWidth: 1,
+    borderColor: '#a7f3d0',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 14
+  },
+  noticeBannerText: {
+    color: '#065f46',
+    fontSize: 12,
+    lineHeight: 17
   }
 });

@@ -21,6 +21,8 @@ export class WearLogService {
       date: row.date,
       status: row.status as any,
       notes: row.notes,
+      eventTag: row.eventTag,
+      photoUrl: row.photoUrl,
       confirmedAt: row.confirmedAt,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt
@@ -96,6 +98,8 @@ export class WearLogService {
       date: input.date,
       status: input.status,
       notes: input.notes ?? null,
+      eventTag: input.eventTag ?? null,
+      photoUrl: input.photoUrl ?? null,
       confirmedAt: input.status === 'worn' ? now : null,
       createdAt: now,
       updatedAt: now
@@ -122,6 +126,8 @@ export class WearLogService {
     if (input.itemIds !== undefined) updateData.itemIds = JSON.stringify(input.itemIds);
     if (input.status !== undefined) updateData.status = input.status;
     if (input.notes !== undefined) updateData.notes = input.notes;
+    if (input.eventTag !== undefined) updateData.eventTag = input.eventTag ?? null;
+    if (input.photoUrl !== undefined) updateData.photoUrl = input.photoUrl ?? null;
 
     db.update(wearLogs)
       .set(updateData)
@@ -162,6 +168,8 @@ export class WearLogService {
         itemIds: JSON.stringify(finalItemIds),
         status: input.status,
         notes: input.notes ?? existing.notes,
+        eventTag: input.eventTag !== undefined ? input.eventTag : existing.eventTag,
+        photoUrl: input.photoUrl !== undefined ? input.photoUrl : existing.photoUrl,
         confirmedAt: now,
         updatedAt: now
       })

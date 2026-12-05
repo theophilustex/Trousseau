@@ -8,6 +8,7 @@ import { OutfitService } from './outfits.js';
 import { ClothingItemService } from './items.js';
 import { WeatherService } from './weather.js';
 import { AuthService } from './auth.js';
+import { WearLogService } from './wear-logs.js';
 
 export class RecommendationService {
   /**
@@ -17,6 +18,7 @@ export class RecommendationService {
     userId: string,
     options: {
       occasion?: Occasion;
+      eventTag?: string;
       targetDate?: string;
     } = {}
   ): Promise<OutfitRecommendation[]> {
@@ -35,6 +37,9 @@ export class RecommendationService {
     if (allOutfits.length === 0) {
       return [];
     }
+
+    // Fetch recent wear logs to power "Don't Repeat" context safeguards
+    const recentLogs = await WearLogService.list(userId, 30);
 
     const scoredOutfits: OutfitRecommendation[] = [];
     const nowMs = new Date(targetDate).getTime();
@@ -143,6 +148,29 @@ export class RecommendationService {
             recencyPenalty += 20;
           }
         }
+      }
+
+      // 5b. "Don't Repeat" Context Safeguards (prevents wearing the same outfit to consecutive events with same group/tag)
+      const recentSameEventLog = recentLogs.find(log => {
+        if (log.outfitId !== outfit.id || log.status !== 'worn') return false;
+        const logDateMs = new Date(log.date).getTime();
+        const diffDays = Math.floor((nowMs - logDateMs) / (1000 * 60 * 60 * 24));
+        if (diffDays > 14) return false;
+
+        // If a specific event tag was requested, penalize if worn to this event recently
+        if (options.eventTag && log.eventTag && log.eventTag.toLowerCase() === options.eventTag.toLowerCase()) {
+          return true;
+        }
+        // Even without filter, if worn to a tagged event in the last 7 days, note it
+        if (log.eventTag && diffDays <= 7) {
+          return true;
+        }
+        return false;
+      });
+
+      if (recentSameEventLog) {
+        recencyPenalty += 40;
+        weatherReasons.push(`recently worn to ${recentSameEventLog.eventTag || 'event'} (${recentSameEventLog.date})`);
       }
 
       // 6. Occasion Match

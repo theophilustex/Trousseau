@@ -8,7 +8,9 @@ import {
   type UpdateClothingItemInput,
   type ClothingCategory,
   type WashStatus,
-  DEFAULT_MAX_WEARS
+  type WardrobeEconomics,
+  DEFAULT_MAX_WEARS,
+  calculateCostPerWear
 } from '@trousseau/shared';
 import { MediaService } from './media.js';
 
@@ -45,6 +47,9 @@ export class ClothingItemService {
       minTempC: row.minTempC,
       maxTempC: row.maxTempC,
       rainFriendly: Boolean(row.rainFriendly),
+      price: row.price,
+      purchaseDate: row.purchaseDate,
+      costPerWear: calculateCostPerWear(row.price, row.totalLifetimeWears),
       notes: row.notes,
       lastWornAt: row.lastWornAt,
       createdAt: row.createdAt,
@@ -128,6 +133,8 @@ export class ClothingItemService {
       minTempC: input.minTempC ?? null,
       maxTempC: input.maxTempC ?? null,
       rainFriendly: input.rainFriendly ? 1 : 0,
+      price: input.price ?? null,
+      purchaseDate: input.purchaseDate ?? null,
       notes: input.notes ?? null,
       lastWornAt: null,
       createdAt: now,
@@ -162,6 +169,8 @@ export class ClothingItemService {
     if (input.minTempC !== undefined) updateData.minTempC = input.minTempC ?? null;
     if (input.maxTempC !== undefined) updateData.maxTempC = input.maxTempC ?? null;
     if (input.rainFriendly !== undefined) updateData.rainFriendly = input.rainFriendly ? 1 : 0;
+    if (input.price !== undefined) updateData.price = input.price ?? null;
+    if (input.purchaseDate !== undefined) updateData.purchaseDate = input.purchaseDate ?? null;
     if (input.notes !== undefined) updateData.notes = input.notes ?? null;
     if (input.status !== undefined) updateData.status = input.status;
     if (input.wearsSinceWash !== undefined) {
@@ -230,5 +239,83 @@ export class ClothingItemService {
     }
 
     return toWash.length;
+  }
+
+  /**
+   * Analytics & Economics: Cost-per-wear, investment totals, declutter radar, color palette
+   */
+  static async getWardrobeEconomics(userId: string): Promise<WardrobeEconomics> {
+    const items = await this.list(userId);
+
+    let totalInvestment = 0;
+    let itemsWithPrice = 0;
+    let totalCpwSum = 0;
+    let itemsWithCpw = 0;
+
+    const colorCounts: Record<string, number> = {};
+
+    for (const item of items) {
+      if (item.price !== null && item.price !== undefined && item.price > 0) {
+        totalInvestment += item.price;
+        itemsWithPrice++;
+        if (item.costPerWear !== null && item.costPerWear !== undefined) {
+          totalCpwSum += item.costPerWear;
+          itemsWithCpw++;
+        }
+      }
+
+      if (item.colors && item.colors.length > 0) {
+        for (const c of item.colors) {
+          const norm = c.trim().toLowerCase();
+          if (norm) {
+            colorCounts[norm] = (colorCounts[norm] || 0) + 1;
+          }
+        }
+      }
+    }
+
+    const averageCostPerWear = itemsWithCpw > 0 ? Math.round((totalCpwSum / itemsWithCpw) * 100) / 100 : null;
+
+    // Value champions: items with price and wears >= 1, sorted by lowest CPW
+    const valueChampions = items
+      .filter(i => i.price !== null && i.price !== undefined && i.totalLifetimeWears >= 1 && i.costPerWear !== null && i.costPerWear !== undefined)
+      .sort((a, b) => (a.costPerWear ?? 9999) - (b.costPerWear ?? 9999))
+      .slice(0, 6);
+
+    // Declutter candidates: items with 0 wears, OR not worn in 60+ days
+    const nowMs = Date.now();
+    const SIXTY_DAYS_MS = 60 * 24 * 60 * 60 * 1000;
+    const declutterCandidates = items
+      .filter(i => {
+        if (i.totalLifetimeWears === 0) return true;
+        if (i.lastWornAt) {
+          const wornMs = new Date(i.lastWornAt).getTime();
+          if (nowMs - wornMs > SIXTY_DAYS_MS) return true;
+        } else {
+          const createdMs = new Date(i.createdAt).getTime();
+          if (nowMs - createdMs > SIXTY_DAYS_MS) return true;
+        }
+        return false;
+      })
+      .slice(0, 8);
+
+    const totalColorMentions = Object.values(colorCounts).reduce((a, b) => a + b, 0);
+    const colorDistribution = Object.entries(colorCounts)
+      .map(([color, count]) => ({
+        color,
+        count,
+        percentage: totalColorMentions > 0 ? Math.round((count / totalColorMentions) * 100) : 0
+      }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8);
+
+    return {
+      totalInvestment: Math.round(totalInvestment * 100) / 100,
+      totalItemsWithPrice: itemsWithPrice,
+      averageCostPerWear,
+      valueChampions,
+      declutterCandidates,
+      colorDistribution
+    };
   }
 }

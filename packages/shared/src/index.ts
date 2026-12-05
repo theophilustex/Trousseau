@@ -72,6 +72,13 @@ export function formatTemp(tempC: number | null | undefined, unit: TemperatureUn
   return `${Math.round(tempC)}°C`;
 }
 
+// Cost-Per-Wear calculation helper
+export function calculateCostPerWear(price: number | null | undefined, lifetimeWears: number): number | null {
+  if (price === null || price === undefined || price <= 0) return null;
+  if (lifetimeWears <= 0) return price;
+  return Math.round((price / lifetimeWears) * 100) / 100;
+}
+
 // Common default wash thresholds
 export const DEFAULT_MAX_WEARS: Record<ClothingCategory, number> = {
   tops: 2,
@@ -87,11 +94,17 @@ export const DEFAULT_MAX_WEARS: Record<ClothingCategory, number> = {
 // 2. User & Auth Schemas
 // ==========================================
 
+const OptionalEmailSchema = z.preprocess(
+  (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+  z.string().email().optional()
+);
+
 export const UserSchema = z.object({
   id: z.string(),
   username: z.string().min(3).max(30),
   displayName: z.string().min(1).max(50),
-  email: z.string().email(),
+  email: z.string().email().optional().nullable(),
+  isAdmin: z.boolean().default(false),
   locationCity: z.string().optional().nullable(),
   locationLat: z.number().optional().nullable(),
   locationLon: z.number().optional().nullable(),
@@ -103,19 +116,61 @@ export type User = z.infer<typeof UserSchema>;
 export const RegisterInputSchema = z.object({
   username: z.string().min(3).max(30),
   displayName: z.string().min(1).max(50),
-  email: z.string().email(),
+  email: OptionalEmailSchema,
   password: z.string().min(8),
   locationCity: z.string().optional(),
   locationLat: z.number().optional(),
   locationLon: z.number().optional()
 });
-export type RegisterInput = z.infer<typeof RegisterInputSchema>;
+export type RegisterInput = z.input<typeof RegisterInputSchema>;
 
 export const LoginInputSchema = z.object({
   usernameOrEmail: z.string().min(1),
   password: z.string().min(1)
 });
 export type LoginInput = z.infer<typeof LoginInputSchema>;
+
+export const ChangePasswordInputSchema = z.object({
+  currentPassword: z.string().min(1),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters')
+});
+export type ChangePasswordInput = z.infer<typeof ChangePasswordInputSchema>;
+
+export const ForgotPasswordInputSchema = z.object({
+  usernameOrEmail: z.string().min(1, 'Username or email is required')
+});
+export type ForgotPasswordInput = z.infer<typeof ForgotPasswordInputSchema>;
+
+export const ResetPasswordInputSchema = z.object({
+  usernameOrEmail: z.string().min(1, 'Username or email is required'),
+  resetCode: z.string().min(1, 'Reset code is required'),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters')
+});
+export type ResetPasswordInput = z.infer<typeof ResetPasswordInputSchema>;
+
+export const AdminResetPasswordInputSchema = z.object({
+  newPassword: z.string().min(8, 'New password must be at least 8 characters')
+});
+export type AdminResetPasswordInput = z.infer<typeof AdminResetPasswordInputSchema>;
+
+export const AdminUpdateRoleInputSchema = z.object({
+  isAdmin: z.boolean()
+});
+export type AdminUpdateRoleInput = z.infer<typeof AdminUpdateRoleInputSchema>;
+
+export const ServerLogLevels = ['info', 'warn', 'error'] as const;
+export type ServerLogLevel = typeof ServerLogLevels[number];
+
+export const ServerLogSchema = z.object({
+  id: z.string(),
+  level: z.enum(ServerLogLevels),
+  category: z.string(),
+  message: z.string(),
+  details: z.record(z.any()).optional().nullable(),
+  userId: z.string().optional().nullable(),
+  createdAt: z.string()
+});
+export type ServerLog = z.infer<typeof ServerLogSchema>;
 
 export const AuthResponseSchema = z.object({
   token: z.string(),
@@ -149,6 +204,9 @@ export const ClothingItemSchema = z.object({
   minTempC: z.number().optional().nullable(),
   maxTempC: z.number().optional().nullable(),
   rainFriendly: z.boolean().default(false),
+  price: z.number().nonnegative().optional().nullable(),
+  purchaseDate: z.string().optional().nullable(),
+  costPerWear: z.number().optional().nullable(),
   notes: z.string().optional().nullable(),
   lastWornAt: z.string().optional().nullable(),
   createdAt: z.string(),
@@ -172,6 +230,8 @@ export const CreateClothingItemSchema = z.object({
   minTempC: z.number().optional(),
   maxTempC: z.number().optional(),
   rainFriendly: z.boolean().default(false),
+  price: z.number().nonnegative().optional(),
+  purchaseDate: z.string().optional(),
   notes: z.string().optional()
 });
 export type CreateClothingItemInput = z.input<typeof CreateClothingItemSchema>;
@@ -233,6 +293,8 @@ export const WearLogSchema = z.object({
   date: z.string(), // YYYY-MM-DD
   status: z.enum(WearLogStatuses).default('planned'),
   notes: z.string().optional().nullable(),
+  eventTag: z.string().optional().nullable(),
+  photoUrl: z.string().optional().nullable(),
   confirmedAt: z.string().optional().nullable(),
   createdAt: z.string(),
   updatedAt: z.string()
@@ -244,14 +306,18 @@ export const CreateWearLogSchema = z.object({
   itemIds: z.array(z.string()).min(1),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be formatted as YYYY-MM-DD'),
   status: z.enum(WearLogStatuses).default('planned'),
-  notes: z.string().optional()
+  notes: z.string().optional(),
+  eventTag: z.string().optional(),
+  photoUrl: z.string().optional()
 });
 export type CreateWearLogInput = z.infer<typeof CreateWearLogSchema>;
 
 export const ConfirmWearLogSchema = z.object({
   status: z.enum(['worn', 'skipped']),
   replacementOutfitId: z.string().optional(),
-  notes: z.string().optional()
+  notes: z.string().optional(),
+  eventTag: z.string().optional(),
+  photoUrl: z.string().optional()
 });
 export type ConfirmWearLogInput = z.infer<typeof ConfirmWearLogSchema>;
 
@@ -325,7 +391,92 @@ export const OutfitRecommendationSchema = z.object({
 export type OutfitRecommendation = z.infer<typeof OutfitRecommendationSchema>;
 
 // ==========================================
-// 8. Backup & Export Schemas
+// 8. Trips & Packing Schemas
+// ==========================================
+
+export const TripSchema = z.object({
+  id: z.string(),
+  userId: z.string(),
+  name: z.string().min(1).max(100),
+  destination: z.string().min(1).max(100),
+  startDate: z.string(), // YYYY-MM-DD
+  endDate: z.string(),   // YYYY-MM-DD
+  itemIds: z.array(z.string()),
+  items: z.array(ClothingItemSchema).optional(),
+  packedItemIds: z.array(z.string()).default([]),
+  notes: z.string().optional().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string()
+});
+export type Trip = z.infer<typeof TripSchema>;
+
+export const CreateTripSchema = z.object({
+  name: z.string().min(1).max(100),
+  destination: z.string().min(1).max(100),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be formatted as YYYY-MM-DD'),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be formatted as YYYY-MM-DD'),
+  itemIds: z.array(z.string()).default([]),
+  packedItemIds: z.array(z.string()).default([]),
+  notes: z.string().optional()
+});
+export type CreateTripInput = z.infer<typeof CreateTripSchema>;
+
+export const UpdateTripSchema = CreateTripSchema.partial();
+export type UpdateTripInput = z.infer<typeof UpdateTripSchema>;
+
+export const TripCapsuleRecommendationSchema = z.object({
+  tripDurationDays: z.number(),
+  recommendedItems: z.array(ClothingItemSchema),
+  dirtyItemCount: z.number(),
+  dirtyItems: z.array(ClothingItemSchema),
+  rationale: z.string()
+});
+export type TripCapsuleRecommendation = z.infer<typeof TripCapsuleRecommendationSchema>;
+
+// ==========================================
+// 9. Wardrobe Economics & Analytics Schemas
+// ==========================================
+
+export const ColorDistributionItemSchema = z.object({
+  color: z.string(),
+  count: z.number(),
+  percentage: z.number()
+});
+export type ColorDistributionItem = z.infer<typeof ColorDistributionItemSchema>;
+
+export const WardrobeEconomicsSchema = z.object({
+  totalInvestment: z.number(),
+  totalItemsWithPrice: z.number(),
+  averageCostPerWear: z.number().nullable(),
+  valueChampions: z.array(ClothingItemSchema),
+  declutterCandidates: z.array(ClothingItemSchema),
+  colorDistribution: z.array(ColorDistributionItemSchema)
+});
+export type WardrobeEconomics = z.infer<typeof WardrobeEconomicsSchema>;
+
+// ==========================================
+// 10. Morning Daily Briefing Schemas
+// ==========================================
+
+export const DailyBriefingSchema = z.object({
+  date: z.string(),
+  greeting: z.string(),
+  weatherSummary: z.string(),
+  isRaining: z.boolean(),
+  umbrellaNeeded: z.boolean(),
+  tempCurrentC: z.number(),
+  tempHighC: z.number(),
+  tempLowC: z.number(),
+  recommendedOutfit: OutfitSchema.nullable(),
+  recommendationReason: z.string().optional(),
+  laundryAlertCount: z.number(),
+  closetTip: z.string(),
+  markdownSummary: z.string()
+});
+export type DailyBriefing = z.infer<typeof DailyBriefingSchema>;
+
+// ==========================================
+// 11. Backup & Export Schemas
 // ==========================================
 
 export const ExportManifestSchema = z.object({
@@ -337,6 +488,7 @@ export const ExportManifestSchema = z.object({
   outfits: z.array(OutfitSchema),
   wearLogs: z.array(WearLogSchema),
   ratings: z.array(RatingSchema),
-  comments: z.array(CommentSchema)
+  comments: z.array(CommentSchema),
+  trips: z.array(TripSchema).optional()
 });
 export type ExportManifest = z.infer<typeof ExportManifestSchema>;

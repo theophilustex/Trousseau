@@ -5,10 +5,11 @@ export async function recommendationRoutes(fastify: FastifyInstance) {
   fastify.addHook('preHandler', fastify.authenticate);
 
   fastify.get('/', async (request: any, reply: FastifyReply) => {
-    const { occasion, targetDate } = request.query as any;
+    const { occasion, targetDate, eventTag } = request.query as any;
     const recommendations = await RecommendationService.getRecommendations(request.user.id, {
       occasion,
-      targetDate
+      targetDate,
+      eventTag
     });
     return reply.send({ recommendations });
   });

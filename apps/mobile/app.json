@@ -13,7 +13,12 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.trousseau.app"
+      "bundleIdentifier": "com.trousseau.app",
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        }
+      }
     },
     "android": {
       "package": "com.trousseau.app",
@@ -29,6 +34,7 @@
       ]
     },
     "plugins": [
+      "./plugins/withCleartextTraffic",
       [
         "expo-camera",
         {

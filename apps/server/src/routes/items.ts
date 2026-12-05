@@ -21,6 +21,12 @@ export async function itemRoutes(fastify: FastifyInstance) {
     return reply.send({ items });
   });
 
+  // Wardrobe Economics and Declutter Analytics
+  fastify.get('/economics', async (request: any, reply: FastifyReply) => {
+    const economics = await ClothingItemService.getWardrobeEconomics(request.user.id);
+    return reply.send({ economics });
+  });
+
   // Get single item
   fastify.get('/:id', async (request: any, reply: FastifyReply) => {
     const item = await ClothingItemService.getById(request.user.id, request.params.id);

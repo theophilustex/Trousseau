@@ -7,7 +7,11 @@ import {
   Calendar,
   Sparkles,
   ArrowRight,
-  ShieldCheck
+  ShieldCheck,
+  Camera,
+  Tag,
+  Upload,
+  X
 } from 'lucide-react';
 import type {
   OutfitRecommendation,
@@ -17,6 +21,7 @@ import type {
   TemperatureUnit
 } from '@trousseau/shared';
 import { formatTemp, celsiusToFahrenheit } from '@trousseau/shared';
+import { MorningBriefingModal } from './MorningBriefingModal.js';
 
 interface TodayPlannerProps {
   weather: WeatherForecast | null;
@@ -24,10 +29,16 @@ interface TodayPlannerProps {
   recommendations: OutfitRecommendation[];
   allOutfits: Outfit[];
   tempUnit: TemperatureUnit;
-  onConfirmTodayWear: (status: 'worn' | 'skipped', replacementOutfitId?: string) => Promise<void>;
+  onConfirmTodayWear: (
+    status: 'worn' | 'skipped',
+    replacementOutfitId?: string,
+    eventTag?: string,
+    photoFile?: File
+  ) => Promise<void>;
   onPlanOutfit: (outfitId: string) => Promise<void>;
   onGoToOutfitBuilder: () => void;
   onGoToWardrobe: () => void;
+  onGoToLaundry?: () => void;
 }
 
 export const TodayPlanner: React.FC<TodayPlannerProps> = ({
@@ -39,10 +50,18 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
   onConfirmTodayWear,
   onPlanOutfit,
   onGoToOutfitBuilder,
-  onGoToWardrobe
+  onGoToWardrobe,
+  onGoToLaundry
 }) => {
   const [isConfirming, setIsConfirming] = useState(false);
   const [showSwapModal, setShowSwapModal] = useState(false);
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [isBriefingOpen, setIsBriefingOpen] = useState(false);
+
+  // Wear log context state
+  const [eventTag, setEventTag] = useState('Casual');
+  const [selfieFile, setSelfieFile] = useState<File | null>(null);
+  const [selfiePreview, setSelfiePreview] = useState<string | null>(null);
 
   // Active outfit for today: either already planned in todayLog or the #1 recommendation
   const currentOutfitId = todayLog?.outfitId || recommendations[0]?.outfit?.id;
@@ -51,14 +70,25 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
 
   const isAlreadyWornToday = todayLog?.status === 'worn';
 
-  const handleConfirm = async () => {
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files[0]) {
+      const file = e.target.files[0];
+      setSelfieFile(file);
+      setSelfiePreview(URL.createObjectURL(file));
+    }
+  };
+
+  const handlePerformConfirm = async (tagChoice?: string, photo?: File) => {
     if (!currentOutfit) return;
     setIsConfirming(true);
     try {
       if (!todayLog) {
         await onPlanOutfit(currentOutfit.id);
       }
-      await onConfirmTodayWear('worn');
+      await onConfirmTodayWear('worn', undefined, tagChoice || eventTag, photo || selfieFile || undefined);
+      setShowConfirmModal(false);
+      setSelfieFile(null);
+      setSelfiePreview(null);
     } finally {
       setIsConfirming(false);
     }
@@ -104,6 +134,15 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
             <p className="text-stone-300 dark:text-stone-400 text-sm mt-1 max-w-xl">
               Smart weather-adapted styling with automated wear tracking and rotation diversity.
             </p>
+            <div className="mt-3.5 flex items-center space-x-2">
+              <button
+                onClick={() => setIsBriefingOpen(true)}
+                className="flex items-center space-x-2 px-3.5 py-1.5 bg-gradient-to-r from-amber-500/20 to-amber-600/30 hover:from-amber-500/30 hover:to-amber-600/40 text-amber-300 border border-amber-500/40 rounded-xl text-xs font-semibold backdrop-blur-xs transition-all shadow-xs"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                <span>🌅 View Morning Briefing</span>
+              </button>
+            </div>
           </div>
 
           {weather && (
@@ -148,8 +187,27 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
                     <span>Worn Today</span>
                   </span>
                 )}
+                {todayLog?.eventTag && (
+                  <span className="text-xs font-bold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 px-2.5 py-1 rounded-full border border-blue-200 dark:border-blue-800 flex items-center space-x-1">
+                    <Tag className="w-3 h-3" />
+                    <span>{todayLog.eventTag}</span>
+                  </span>
+                )}
               </div>
-              <h2 className="text-2xl font-bold text-stone-900 dark:text-stone-100 mt-2 font-serif">{currentOutfit.name}</h2>
+              <div className="flex items-center space-x-3 mt-2">
+                <h2 className="text-2xl font-bold text-stone-900 dark:text-stone-100 font-serif">{currentOutfit.name}</h2>
+                {todayLog?.photoUrl && (
+                  <a
+                    href={todayLog.photoUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="View Mirror Selfie"
+                    className="w-8 h-8 rounded-lg overflow-hidden border border-amber-400 flex-shrink-0 hover:scale-105 transition-transform"
+                  >
+                    <img src={todayLog.photoUrl} alt="OOTD Selfie" className="w-full h-full object-cover" />
+                  </a>
+                )}
+              </div>
               {currentRec?.reason && (
                 <p className="text-stone-500 dark:text-stone-400 text-sm mt-1 flex items-center space-x-1">
                   <Sparkles className="w-4 h-4 text-amber-500 flex-shrink-0" />
@@ -162,7 +220,7 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
             <div className="flex items-center space-x-3 w-full sm:w-auto">
               {!isAlreadyWornToday ? (
                 <button
-                  onClick={handleConfirm}
+                  onClick={() => setShowConfirmModal(true)}
                   disabled={isConfirming}
                   className="flex-1 sm:flex-initial flex items-center justify-center space-x-2 px-6 py-3 bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white active:scale-95 text-white dark:text-stone-950 rounded-xl font-medium shadow-md transition-all disabled:opacity-50"
                 >
@@ -366,6 +424,114 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
           </div>
         </div>
       )}
+
+      {/* Confirm Wear & Event Tag / Selfie Modal */}
+      {showConfirmModal && currentOutfit && (
+        <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl border border-stone-200 dark:border-stone-800 my-8">
+            <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                  Log Today's Look
+                </span>
+                <h3 className="text-lg font-bold font-serif text-stone-900 dark:text-stone-100">
+                  {currentOutfit.name}
+                </h3>
+              </div>
+              <button
+                onClick={() => setShowConfirmModal(false)}
+                className="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Event Tag */}
+            <div className="space-y-2">
+              <label className="text-xs font-semibold text-stone-700 dark:text-stone-300 flex items-center justify-between">
+                <span className="flex items-center space-x-1.5">
+                  <Tag className="w-3.5 h-3.5 text-stone-400" />
+                  <span>Event / Setting</span>
+                </span>
+                <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                  Protects against repeats
+                </span>
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {['Work', 'Date Night', 'Casual', 'Formal', 'Gym', 'Party', 'Travel'].map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setEventTag(tag)}
+                    className={`text-xs px-2.5 py-1 rounded-lg border font-medium transition-colors ${
+                      eventTag === tag
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-stone-50 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border-stone-200 dark:border-stone-700 hover:bg-stone-100'
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* OOTD Mirror Selfie */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-stone-700 dark:text-stone-300 flex items-center space-x-1.5">
+                <Camera className="w-3.5 h-3.5 text-stone-400" />
+                <span>OOTD Mirror Selfie (Optional)</span>
+              </label>
+
+              {selfiePreview ? (
+                <div className="relative w-full h-36 rounded-2xl overflow-hidden bg-stone-100 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 flex items-center justify-center">
+                  <img src={selfiePreview} alt="Selfie Preview" className="w-full h-full object-cover" />
+                  <label className="absolute bottom-2 right-2 px-3 py-1 bg-stone-900/80 hover:bg-stone-900 text-white text-xs font-medium rounded-lg cursor-pointer flex items-center space-x-1">
+                    <Upload className="w-3 h-3" />
+                    <span>Change</span>
+                    <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+                  </label>
+                </div>
+              ) : (
+                <label className="w-full h-20 border-2 border-dashed border-stone-200 dark:border-stone-700 rounded-2xl flex flex-col items-center justify-center text-stone-400 hover:border-amber-500 hover:bg-amber-50/20 dark:hover:bg-amber-950/10 cursor-pointer transition-all">
+                  <Camera className="w-4 h-4 mb-0.5 text-stone-400" />
+                  <span className="text-[11px] font-medium">Add Mirror Selfie</span>
+                  <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+                </label>
+              )}
+            </div>
+
+            {/* Actions */}
+            <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-stone-100 dark:border-stone-800">
+              <button
+                type="button"
+                onClick={() => handlePerformConfirm('Casual')}
+                disabled={isConfirming}
+                className="flex-1 py-2.5 px-3 bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-300 text-xs font-semibold rounded-xl transition-colors"
+              >
+                Quick Log (Casual)
+              </button>
+              <button
+                type="button"
+                onClick={() => handlePerformConfirm(eventTag)}
+                disabled={isConfirming}
+                className="flex-1 py-2.5 px-4 bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white text-white dark:text-stone-950 text-xs font-semibold rounded-xl shadow-xs transition-all flex items-center justify-center space-x-1.5"
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                <span>{isConfirming ? 'Saving...' : 'Confirm & Log Look'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Morning Style Briefing Modal */}
+      <MorningBriefingModal
+        isOpen={isBriefingOpen}
+        onClose={() => setIsBriefingOpen(false)}
+        tempUnit={tempUnit}
+        onWearOutfit={(outfitId) => handleSwap(outfitId)}
+        onGoToLaundry={onGoToLaundry}
+      />
     </div>
   );
 };

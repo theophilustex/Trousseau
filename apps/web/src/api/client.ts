@@ -16,7 +16,15 @@ import type {
   WeatherForecast,
   OutfitRecommendation,
   LoginInput,
-  RegisterInput
+  RegisterInput,
+  Trip,
+  CreateTripInput,
+  UpdateTripInput,
+  TripCapsuleRecommendation,
+  WardrobeEconomics,
+  DailyBriefing,
+  ServerLog,
+  ServerLogLevel
 } from '@trousseau/shared';
 
 const TOKEN_KEY = 'trousseau_auth_token';
@@ -48,7 +56,7 @@ export const ApiClient = {
 
     const response = await fetch(path, { ...options, headers });
 
-    if (response.status === 401) {
+    if (response.status === 401 && !path.startsWith('/api/auth/login')) {
       this.clearToken();
     }
 
@@ -87,6 +95,63 @@ export const ApiClient = {
     return this.request<{ user: User }>('/api/auth/location', {
       method: 'PATCH',
       body: JSON.stringify({ city, lat, lon })
+    });
+  },
+
+  async changePassword(currentPassword: string, newPassword: string): Promise<{ success: boolean; message: string }> {
+    return this.request<{ success: boolean; message: string }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword })
+    });
+  },
+
+  async forgotPassword(usernameOrEmail: string): Promise<{ requested: boolean; expiresInMinutes: number; message: string }> {
+    return this.request<{ requested: boolean; expiresInMinutes: number; message: string }>('/api/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ usernameOrEmail })
+    });
+  },
+
+  async resetPassword(usernameOrEmail: string, resetCode: string, newPassword: string): Promise<{ success: boolean; message: string }> {
+    return this.request<{ success: boolean; message: string }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ usernameOrEmail, resetCode, newPassword })
+    });
+  },
+
+  // Admin
+  async adminGetUsers(): Promise<{ users: User[] }> {
+    return this.request<{ users: User[] }>('/api/admin/users');
+  },
+
+  async adminResetPassword(userId: string, newPassword: string): Promise<{ success: boolean; user: User; message: string }> {
+    return this.request<{ success: boolean; user: User; message: string }>(`/api/admin/users/${userId}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ newPassword })
+    });
+  },
+
+  async adminSetUserRole(userId: string, isAdmin: boolean): Promise<{ user: User }> {
+    return this.request<{ user: User }>(`/api/admin/users/${userId}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isAdmin })
+    });
+  },
+
+  async adminGetLogs(filters?: { level?: ServerLogLevel | ''; category?: string; search?: string; limit?: number; offset?: number }): Promise<{ logs: ServerLog[]; total: number }> {
+    const params = new URLSearchParams();
+    if (filters?.level) params.append('level', filters.level);
+    if (filters?.category) params.append('category', filters.category);
+    if (filters?.search) params.append('search', filters.search);
+    if (filters?.limit) params.append('limit', String(filters.limit));
+    if (filters?.offset) params.append('offset', String(filters.offset));
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return this.request<{ logs: ServerLog[]; total: number }>(`/api/admin/logs${qs}`);
+  },
+
+  async adminClearLogs(): Promise<{ success: boolean }> {
+    return this.request<{ success: boolean }>('/api/admin/logs', {
+      method: 'DELETE'
     });
   },
 
@@ -133,6 +198,10 @@ export const ApiClient = {
     return this.request<{ washedCount: number }>('/api/items/wash-all', {
       method: 'POST'
     });
+  },
+
+  async getWardrobeEconomics(): Promise<{ economics: WardrobeEconomics }> {
+    return this.request<{ economics: WardrobeEconomics }>('/api/items/economics');
   },
 
   async uploadPhoto(file: File, removeBackground: boolean = false): Promise<{ imageUrl: string; thumbnailUrl: string; hasTransparentBg: boolean }> {
@@ -195,8 +264,16 @@ export const ApiClient = {
     });
   },
 
-  async getWearHistory(): Promise<{ logs: WearLog[] }> {
-    return this.request<{ logs: WearLog[] }>('/api/wear-logs');
+  async updateWearLog(logId: string, input: Partial<{ eventTag?: string; photoUrl?: string; notes?: string; status?: 'planned' | 'worn' | 'skipped' }>): Promise<{ log: WearLog }> {
+    return this.request<{ log: WearLog }>(`/api/wear-logs/${logId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input)
+    });
+  },
+
+  async getWearHistory(limit?: number): Promise<{ logs: WearLog[] }> {
+    const query = limit ? `?limit=${limit}` : '';
+    return this.request<{ logs: WearLog[] }>(`/api/wear-logs${query}`);
   },
 
   // Weather & Recommendations
@@ -204,9 +281,54 @@ export const ApiClient = {
     return this.request<{ forecast: WeatherForecast }>('/api/weather/current');
   },
 
-  async getRecommendations(occasion?: string): Promise<{ recommendations: OutfitRecommendation[] }> {
-    const path = occasion ? `/api/recommendations?occasion=${occasion}` : '/api/recommendations';
-    return this.request<{ recommendations: OutfitRecommendation[] }>(path);
+  async getRecommendations(filters?: { occasion?: string; eventTag?: string; targetDate?: string }): Promise<{ recommendations: OutfitRecommendation[] }> {
+    const params = new URLSearchParams();
+    if (filters?.occasion) params.append('occasion', filters.occasion);
+    if (filters?.eventTag) params.append('eventTag', filters.eventTag);
+    if (filters?.targetDate) params.append('targetDate', filters.targetDate);
+    const queryString = params.toString() ? `?${params.toString()}` : '';
+    return this.request<{ recommendations: OutfitRecommendation[] }>(`/api/recommendations${queryString}`);
+  },
+
+  // Trips & Smart Packing
+  async getTrips(): Promise<{ trips: Trip[] }> {
+    return this.request<{ trips: Trip[] }>('/api/trips');
+  },
+
+  async getTrip(id: string): Promise<{ trip: Trip }> {
+    return this.request<{ trip: Trip }>(`/api/trips/${id}`);
+  },
+
+  async createTrip(input: CreateTripInput): Promise<{ trip: Trip }> {
+    return this.request<{ trip: Trip }>('/api/trips', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    });
+  },
+
+  async updateTrip(id: string, input: UpdateTripInput): Promise<{ trip: Trip }> {
+    return this.request<{ trip: Trip }>(`/api/trips/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input)
+    });
+  },
+
+  async deleteTrip(id: string): Promise<{ success: boolean }> {
+    return this.request<{ success: boolean }>(`/api/trips/${id}`, {
+      method: 'DELETE'
+    });
+  },
+
+  async generateCapsule(durationDays: number, occasion?: string): Promise<{ recommendation: TripCapsuleRecommendation }> {
+    return this.request<{ recommendation: TripCapsuleRecommendation }>('/api/trips/generate-capsule', {
+      method: 'POST',
+      body: JSON.stringify({ durationDays, occasion })
+    });
+  },
+
+  // Daily Morning Briefing
+  async getDailyBriefing(): Promise<{ briefing: DailyBriefing }> {
+    return this.request<{ briefing: DailyBriefing }>('/api/briefing/today');
   },
 
   // Social Ratings & Comments
