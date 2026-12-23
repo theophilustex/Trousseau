@@ -7,8 +7,6 @@ on:
       - 'apps/mobile/**'
       - 'packages/shared/**'
       - '.github/workflows/build-apk.yml'
-    tags:
-      - 'v*'
   release:
     types: [ published ]
   workflow_dispatch:
@@ -113,21 +111,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Attach trousseau.apk to GitHub Release (tag or published release)
-        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
+      - name: Attach trousseau.apk to GitHub Release
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
-          files: apps/mobile/android/app/build/outputs/apk/release/trousseau.apk
-
-      - name: Publish trousseau.apk to rolling Latest GitHub Release
-        if: github.event_name != 'release' && !startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: Trousseau Mobile (Latest)
-          body: |
-            Latest automated standalone Android APK build from `main`.
-
-            Download **`trousseau.apk`** from **Assets** below and install it on your Android device.
-          make_latest: true
           files: apps/mobile/android/app/build/outputs/apk/release/trousseau.apk
