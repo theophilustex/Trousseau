@@ -11,7 +11,9 @@ import {
   Camera,
   Tag,
   Upload,
-  X
+  X,
+  Plus,
+  Trash2
 } from 'lucide-react';
 import type {
   OutfitRecommendation,
@@ -23,9 +25,11 @@ import type {
 import { formatTemp, celsiusToFahrenheit } from '@trousseau/shared';
 import { MorningBriefingModal } from './MorningBriefingModal.js';
 
+const EVENT_TAG_PRESETS = ['Work', 'Date Night', 'Casual', 'Formal', 'Gym', 'Party', 'Travel'];
+
 interface TodayPlannerProps {
   weather: WeatherForecast | null;
-  todayLog: WearLog | null;
+  todayLogs: WearLog[];
   recommendations: OutfitRecommendation[];
   allOutfits: Outfit[];
   tempUnit: TemperatureUnit;
@@ -33,29 +37,40 @@ interface TodayPlannerProps {
     status: 'worn' | 'skipped',
     replacementOutfitId?: string,
     eventTag?: string,
-    photoFile?: File
+    photoFile?: File,
+    targetLogId?: string
   ) => Promise<void>;
-  onPlanOutfit: (outfitId: string) => Promise<void>;
+  onPlanOutfit: (outfitId: string, eventTag?: string, status?: 'planned' | 'worn') => Promise<void>;
+  onRemoveTodayOutfit: (logId: string) => Promise<void>;
   onGoToOutfitBuilder: () => void;
   onGoToWardrobe: () => void;
   onGoToLaundry?: () => void;
 }
 
+interface DailyOutfitSlot {
+  key: string;
+  log: WearLog | null;
+  outfit: Outfit | undefined;
+  rec: OutfitRecommendation | undefined;
+}
+
 export const TodayPlanner: React.FC<TodayPlannerProps> = ({
   weather,
-  todayLog,
+  todayLogs,
   recommendations,
   allOutfits,
   tempUnit,
   onConfirmTodayWear,
   onPlanOutfit,
+  onRemoveTodayOutfit,
   onGoToOutfitBuilder,
   onGoToWardrobe,
   onGoToLaundry
 }) => {
   const [isConfirming, setIsConfirming] = useState(false);
-  const [showSwapModal, setShowSwapModal] = useState(false);
-  const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [swapTargetLogId, setSwapTargetLogId] = useState<string | null | undefined>(undefined);
+  const [confirmTargetSlot, setConfirmTargetSlot] = useState<DailyOutfitSlot | null>(null);
+  const [showAddOutfitModal, setShowAddOutfitModal] = useState(false);
   const [isBriefingOpen, setIsBriefingOpen] = useState(false);
 
   // Wear log context state
@@ -63,12 +78,31 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
   const [selfieFile, setSelfieFile] = useState<File | null>(null);
   const [selfiePreview, setSelfiePreview] = useState<string | null>(null);
 
-  // Active outfit for today: either already planned in todayLog or the #1 recommendation
-  const currentOutfitId = todayLog?.outfitId || recommendations[0]?.outfit?.id;
-  const currentOutfit = allOutfits.find(o => o.id === currentOutfitId) || recommendations[0]?.outfit;
-  const currentRec = recommendations.find(r => r.outfit.id === currentOutfitId) || recommendations[0];
+  // Add additional outfit modal state
+  const [addEventTag, setAddEventTag] = useState('Date Night');
+  const [addMarkWorn, setAddMarkWorn] = useState(false);
 
-  const isAlreadyWornToday = todayLog?.status === 'worn';
+  // Build daily outfit slots: automatically start with just 1 outfit, or show all logs the user added for today
+  const defaultOutfit = recommendations[0]?.outfit || allOutfits[0];
+  const slots: DailyOutfitSlot[] =
+    todayLogs.length > 0
+      ? todayLogs.map((log) => {
+          const outfit =
+            allOutfits.find((o) => o.id === log.outfitId) ||
+            recommendations.find((r) => r.outfit.id === log.outfitId)?.outfit;
+          const rec = recommendations.find((r) => r.outfit.id === log.outfitId);
+          return { key: log.id, log, outfit, rec };
+        })
+      : defaultOutfit
+      ? [
+          {
+            key: 'default-slot',
+            log: null,
+            outfit: defaultOutfit,
+            rec: recommendations[0]
+          }
+        ]
+      : [];
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -78,15 +112,25 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
     }
   };
 
+  const openConfirmModal = (slot: DailyOutfitSlot) => {
+    setConfirmTargetSlot(slot);
+    setEventTag(slot.log?.eventTag || 'Casual');
+    setSelfieFile(null);
+    setSelfiePreview(slot.log?.photoUrl || null);
+  };
+
   const handlePerformConfirm = async (tagChoice?: string, photo?: File) => {
-    if (!currentOutfit) return;
+    if (!confirmTargetSlot?.outfit) return;
     setIsConfirming(true);
     try {
-      if (!todayLog) {
-        await onPlanOutfit(currentOutfit.id);
-      }
-      await onConfirmTodayWear('worn', undefined, tagChoice || eventTag, photo || selfieFile || undefined);
-      setShowConfirmModal(false);
+      await onConfirmTodayWear(
+        'worn',
+        confirmTargetSlot.log ? undefined : confirmTargetSlot.outfit.id,
+        tagChoice || eventTag,
+        photo || selfieFile || undefined,
+        confirmTargetSlot.log?.id
+      );
+      setConfirmTargetSlot(null);
       setSelfieFile(null);
       setSelfiePreview(null);
     } finally {
@@ -94,16 +138,36 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
     }
   };
 
-  const handleSwap = async (newOutfitId: string) => {
+  const handleSwap = async (newOutfitId: string, targetLogId?: string | null) => {
     setIsConfirming(true);
     try {
-      if (todayLog) {
-        await onConfirmTodayWear('worn', newOutfitId);
-      } else {
-        await onPlanOutfit(newOutfitId);
-        await onConfirmTodayWear('worn');
+      await onConfirmTodayWear('worn', newOutfitId, undefined, undefined, targetLogId ?? undefined);
+      setSwapTargetLogId(undefined);
+    } finally {
+      setIsConfirming(false);
+    }
+  };
+
+  const handleAddAnotherOutfit = async (outfitId: string) => {
+    setIsConfirming(true);
+    try {
+      // If the user hasn't persisted their first outfit yet, save the default recommended outfit as Slot 1 first
+      if (todayLogs.length === 0 && defaultOutfit) {
+        await onPlanOutfit(defaultOutfit.id, undefined, 'planned');
       }
-      setShowSwapModal(false);
+      await onPlanOutfit(outfitId, addEventTag.trim() || undefined, addMarkWorn ? 'worn' : 'planned');
+      setShowAddOutfitModal(false);
+      setAddEventTag('Date Night');
+      setAddMarkWorn(false);
+    } finally {
+      setIsConfirming(false);
+    }
+  };
+
+  const handleRemoveSlot = async (logId: string) => {
+    setIsConfirming(true);
+    try {
+      await onRemoveTodayOutfit(logId);
     } finally {
       setIsConfirming(false);
     }
@@ -123,18 +187,20 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
       {/* 1. Daily Header & Weather Banner */}
       <div className="bg-gradient-to-r from-stone-900 via-stone-800 to-stone-900 dark:from-stone-950 dark:via-stone-900 dark:to-stone-950 rounded-3xl p-6 md:p-8 text-white shadow-xl relative overflow-hidden border border-stone-800">
         <div className="absolute top-0 right-0 -mr-16 -mt-16 w-64 h-64 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
-        
+
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 relative z-10">
           <div>
             <div className="flex items-center space-x-2 text-amber-400 text-xs font-semibold uppercase tracking-wider mb-2">
               <Calendar className="w-4 h-4" />
               <span>{new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</span>
             </div>
-            <h1 className="text-2xl md:text-3xl font-bold font-serif">Today's Outfit & Daily Plan</h1>
+            <h1 className="text-2xl md:text-3xl font-bold font-serif">
+              {slots.length > 1 ? `Today's Outfits (${slots.length} Events)` : "Today's Outfit & Daily Plan"}
+            </h1>
             <p className="text-stone-300 dark:text-stone-400 text-sm mt-1 max-w-xl">
               Smart weather-adapted styling with automated wear tracking and rotation diversity.
             </p>
-            <div className="mt-3.5 flex items-center space-x-2">
+            <div className="mt-3.5 flex flex-wrap items-center gap-2">
               <button
                 onClick={() => setIsBriefingOpen(true)}
                 className="flex items-center space-x-2 px-3.5 py-1.5 bg-gradient-to-r from-amber-500/20 to-amber-600/30 hover:from-amber-500/30 hover:to-amber-600/40 text-amber-300 border border-amber-500/40 rounded-xl text-xs font-semibold backdrop-blur-xs transition-all shadow-xs"
@@ -142,6 +208,16 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
                 <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                 <span>🌅 View Morning Briefing</span>
               </button>
+
+              {allOutfits.length > 0 && (
+                <button
+                  onClick={() => setShowAddOutfitModal(true)}
+                  className="flex items-center space-x-1.5 px-3.5 py-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/15 rounded-xl text-xs font-semibold transition-all"
+                >
+                  <Plus className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Add Outfit for Another Event</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -172,135 +248,185 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
         </div>
       </div>
 
-      {/* 2. Main Outfit Focus */}
-      {currentOutfit ? (
-        <div className="bg-white dark:bg-stone-900 rounded-3xl p-6 md:p-8 border border-stone-200 dark:border-stone-800 shadow-sm space-y-6 transition-colors">
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-stone-100 dark:border-stone-800 pb-5">
-            <div>
-              <div className="flex items-center space-x-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60 px-2.5 py-1 rounded-full border border-amber-200 dark:border-amber-800">
-                  {currentOutfit.occasion}
-                </span>
-                {isAlreadyWornToday && (
-                  <span className="flex items-center space-x-1 text-xs font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1 rounded-full border border-emerald-200 dark:border-emerald-800">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Worn Today</span>
-                  </span>
-                )}
-                {todayLog?.eventTag && (
-                  <span className="text-xs font-bold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 px-2.5 py-1 rounded-full border border-blue-200 dark:border-blue-800 flex items-center space-x-1">
-                    <Tag className="w-3 h-3" />
-                    <span>{todayLog.eventTag}</span>
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center space-x-3 mt-2">
-                <h2 className="text-2xl font-bold text-stone-900 dark:text-stone-100 font-serif">{currentOutfit.name}</h2>
-                {todayLog?.photoUrl && (
-                  <a
-                    href={todayLog.photoUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    title="View Mirror Selfie"
-                    className="w-8 h-8 rounded-lg overflow-hidden border border-amber-400 flex-shrink-0 hover:scale-105 transition-transform"
-                  >
-                    <img src={todayLog.photoUrl} alt="OOTD Selfie" className="w-full h-full object-cover" />
-                  </a>
-                )}
-              </div>
-              {currentRec?.reason && (
-                <p className="text-stone-500 dark:text-stone-400 text-sm mt-1 flex items-center space-x-1">
-                  <Sparkles className="w-4 h-4 text-amber-500 flex-shrink-0" />
-                  <span>{formatReasonText(currentRec.reason)}</span>
-                </p>
-              )}
-            </div>
+      {/* 2. Daily Outfit Slot Card(s) */}
+      {slots.length > 0 ? (
+        <div className="space-y-6">
+          {slots.map((slot, index) => {
+            const outfit = slot.outfit;
+            if (!outfit) return null;
+            const isAlreadyWorn = slot.log?.status === 'worn';
 
-            {/* Quick 1-Tap Action Buttons */}
-            <div className="flex items-center space-x-3 w-full sm:w-auto">
-              {!isAlreadyWornToday ? (
-                <button
-                  onClick={() => setShowConfirmModal(true)}
-                  disabled={isConfirming}
-                  className="flex-1 sm:flex-initial flex items-center justify-center space-x-2 px-6 py-3 bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white active:scale-95 text-white dark:text-stone-950 rounded-xl font-medium shadow-md transition-all disabled:opacity-50"
-                >
-                  <CheckCircle2 className="w-5 h-5 text-emerald-400 dark:text-emerald-600" />
-                  <span>{isConfirming ? 'Confirming...' : "I'm Wearing This Today"}</span>
-                </button>
-              ) : (
-                <div className="flex items-center space-x-2 text-sm text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-4 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800 font-medium">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Wear confirmed & logged</span>
-                </div>
-              )}
-
-              <button
-                onClick={() => setShowSwapModal(true)}
-                title="Swap Outfit"
-                className="px-4 py-3 bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-300 rounded-xl font-medium transition-colors flex items-center space-x-1"
-              >
-                <RefreshCw className="w-4 h-4" />
-                <span className="hidden sm:inline">Swap</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Outfit Items Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-            {currentOutfit.items?.map((item) => (
+            return (
               <div
-                key={item.id}
-                className="bg-stone-50 dark:bg-stone-800/60 rounded-2xl p-3 border border-stone-200 dark:border-stone-700 flex flex-col justify-between group hover:border-stone-300 dark:hover:border-stone-600 transition-all"
+                key={slot.key}
+                className="bg-white dark:bg-stone-900 rounded-3xl p-6 md:p-8 border border-stone-200 dark:border-stone-800 shadow-sm space-y-6 transition-colors"
               >
-                <div className="w-full aspect-square rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 overflow-hidden flex items-center justify-center mb-3">
-                  {item.thumbnailUrl || item.imageUrl ? (
-                    <img
-                      src={item.thumbnailUrl || item.imageUrl || ''}
-                      alt={item.name}
-                      className="w-full h-full object-contain p-2 group-hover:scale-105 transition-transform"
-                    />
-                  ) : (
-                    <div className="text-stone-300 dark:text-stone-600 text-xs font-medium text-center p-2">
-                      No Photo
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-stone-100 dark:border-stone-800 pb-5">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {slots.length > 1 && (
+                        <span className="text-xs font-bold uppercase tracking-wider text-stone-700 dark:text-stone-200 bg-stone-100 dark:bg-stone-800 px-2.5 py-1 rounded-full border border-stone-200 dark:border-stone-700">
+                          Outfit {index + 1}
+                        </span>
+                      )}
+                      <span className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60 px-2.5 py-1 rounded-full border border-amber-200 dark:border-amber-800">
+                        {outfit.occasion}
+                      </span>
+                      {isAlreadyWorn && (
+                        <span className="flex items-center space-x-1 text-xs font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1 rounded-full border border-emerald-200 dark:border-emerald-800">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Worn Today</span>
+                        </span>
+                      )}
+                      {slot.log?.eventTag && (
+                        <span className="text-xs font-bold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 px-2.5 py-1 rounded-full border border-blue-200 dark:border-blue-800 flex items-center space-x-1">
+                          <Tag className="w-3 h-3" />
+                          <span>{slot.log.eventTag}</span>
+                        </span>
+                      )}
                     </div>
-                  )}
-                </div>
+                    <div className="flex items-center space-x-3 mt-2">
+                      <h2 className="text-2xl font-bold text-stone-900 dark:text-stone-100 font-serif">{outfit.name}</h2>
+                      {slot.log?.photoUrl && (
+                        <a
+                          href={slot.log.photoUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="View Mirror Selfie"
+                          className="w-8 h-8 rounded-lg overflow-hidden border border-amber-400 flex-shrink-0 hover:scale-105 transition-transform"
+                        >
+                          <img src={slot.log.photoUrl} alt="OOTD Selfie" className="w-full h-full object-cover" />
+                        </a>
+                      )}
+                    </div>
+                    {slot.rec?.reason && (
+                      <p className="text-stone-500 dark:text-stone-400 text-sm mt-1 flex items-center space-x-1">
+                        <Sparkles className="w-4 h-4 text-amber-500 flex-shrink-0" />
+                        <span>{formatReasonText(slot.rec.reason)}</span>
+                      </p>
+                    )}
+                  </div>
 
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-stone-400 dark:text-stone-500 tracking-wider">
-                    {item.category}
-                  </span>
-                  <h4 className="font-semibold text-stone-900 dark:text-stone-100 text-sm truncate">{item.name}</h4>
-                  {item.brand && <p className="text-xs text-stone-500 dark:text-stone-400 truncate">{item.brand}</p>}
+                  {/* Quick 1-Tap Action Buttons */}
+                  <div className="flex items-center space-x-2 w-full sm:w-auto">
+                    {!isAlreadyWorn ? (
+                      <button
+                        onClick={() => openConfirmModal(slot)}
+                        disabled={isConfirming}
+                        className="flex-1 sm:flex-initial flex items-center justify-center space-x-2 px-5 py-3 bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white active:scale-95 text-white dark:text-stone-950 rounded-xl font-medium shadow-md transition-all disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-5 h-5 text-emerald-400 dark:text-emerald-600" />
+                        <span>{isConfirming ? 'Confirming...' : "I'm Wearing This"}</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center space-x-2 text-sm text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-4 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800 font-medium">
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Wear logged</span>
+                      </div>
+                    )}
 
-                  {/* Cleanliness / Wash progress meter */}
-                  <div className="mt-2 pt-2 border-t border-stone-200 dark:border-stone-700 flex items-center justify-between text-[11px]">
-                    <span className="text-stone-500 dark:text-stone-400">Wears:</span>
-                    <span className={`font-mono font-bold ${
-                      item.wearsSinceWash >= item.maxWearsBeforeWash ? 'text-red-600 dark:text-red-400' : 'text-stone-700 dark:text-stone-300'
-                    }`}>
-                      {item.wearsSinceWash} / {item.maxWearsBeforeWash}
-                    </span>
+                    <button
+                      onClick={() => setSwapTargetLogId(slot.log?.id ?? null)}
+                      title="Swap Outfit"
+                      className="px-4 py-3 bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-300 rounded-xl font-medium transition-colors flex items-center space-x-1"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      <span className="hidden sm:inline">Swap</span>
+                    </button>
+
+                    {slots.length > 1 && slot.log && (
+                      <button
+                        onClick={() => handleRemoveSlot(slot.log!.id)}
+                        disabled={isConfirming}
+                        title="Remove this outfit from today"
+                        className="p-3 bg-stone-100 dark:bg-stone-800 hover:bg-red-50 dark:hover:bg-red-950/40 text-stone-500 hover:text-red-600 dark:hover:text-red-400 rounded-xl transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
-              </div>
-            ))}
-          </div>
 
-          {/* Diversity & Cleanliness Rationale Badge */}
-          <div className="bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 rounded-2xl p-4 flex items-start space-x-3 text-xs text-amber-900 dark:text-amber-200">
-            <ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <span className="font-bold">Diversity & Cleanliness Verified</span>
-              <p className="text-amber-800 dark:text-amber-300 leading-relaxed">
-                All clothing items in this outfit are clean and below their maximum wash threshold.
-                {currentRec?.daysSinceLastWorn !== null && currentRec?.daysSinceLastWorn !== undefined ? (
-                  <span> This combination was last worn <strong>{currentRec.daysSinceLastWorn === 0 ? 'today' : `${currentRec.daysSinceLastWorn} days ago`}</strong>, maintaining high wardrobe diversity.</span>
-                ) : (
-                  <span> This combination is ready for its first documented wear!</span>
+                {/* Outfit Items Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+                  {outfit.items?.map((item) => (
+                    <div
+                      key={item.id}
+                      className="bg-stone-50 dark:bg-stone-800/60 rounded-2xl p-3 border border-stone-200 dark:border-stone-700 flex flex-col justify-between group hover:border-stone-300 dark:hover:border-stone-600 transition-all"
+                    >
+                      <div className="w-full aspect-square rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 overflow-hidden flex items-center justify-center mb-3">
+                        {item.thumbnailUrl || item.imageUrl ? (
+                          <img
+                            src={item.thumbnailUrl || item.imageUrl || ''}
+                            alt={item.name}
+                            className="w-full h-full object-contain p-2 group-hover:scale-105 transition-transform"
+                          />
+                        ) : (
+                          <div className="text-stone-300 dark:text-stone-600 text-xs font-medium text-center p-2">
+                            No Photo
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-stone-400 dark:text-stone-500 tracking-wider">
+                          {item.category}
+                        </span>
+                        <h4 className="font-semibold text-stone-900 dark:text-stone-100 text-sm truncate">{item.name}</h4>
+                        {item.brand && <p className="text-xs text-stone-500 dark:text-stone-400 truncate">{item.brand}</p>}
+
+                        {/* Cleanliness / Wash progress meter */}
+                        <div className="mt-2 pt-2 border-t border-stone-200 dark:border-stone-700 flex items-center justify-between text-[11px]">
+                          <span className="text-stone-500 dark:text-stone-400">Wears:</span>
+                          <span className={`font-mono font-bold ${
+                            item.wearsSinceWash >= item.maxWearsBeforeWash ? 'text-red-600 dark:text-red-400' : 'text-stone-700 dark:text-stone-300'
+                          }`}>
+                            {item.wearsSinceWash} / {item.maxWearsBeforeWash}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Diversity & Cleanliness Rationale Badge (shown on first/recommended card) */}
+                {index === 0 && (
+                  <div className="bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 rounded-2xl p-4 flex items-start space-x-3 text-xs text-amber-900 dark:text-amber-200">
+                    <ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <span className="font-bold">Diversity & Cleanliness Verified</span>
+                      <p className="text-amber-800 dark:text-amber-300 leading-relaxed">
+                        All clothing items in this outfit are clean and below their maximum wash threshold.
+                        {slot.rec?.daysSinceLastWorn !== null && slot.rec?.daysSinceLastWorn !== undefined ? (
+                          <span> This combination was last worn <strong>{slot.rec.daysSinceLastWorn === 0 ? 'today' : `${slot.rec.daysSinceLastWorn} days ago`}</strong>, maintaining high wardrobe diversity.</span>
+                        ) : (
+                          <span> This combination is ready for its first documented wear!</span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
                 )}
+              </div>
+            );
+          })}
+
+          {/* Multi-Event Trigger Banner */}
+          <div className="bg-stone-100/70 dark:bg-stone-900/60 border border-dashed border-stone-300 dark:border-stone-700 rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+            <div className="text-center sm:text-left">
+              <p className="text-sm font-semibold text-stone-800 dark:text-stone-200">
+                Have another event today?
+              </p>
+              <p className="text-xs text-stone-500 dark:text-stone-400">
+                Add a second outfit for an evening dinner, workout, or special occasion.
               </p>
             </div>
+            <button
+              onClick={() => setShowAddOutfitModal(true)}
+              className="px-4 py-2.5 bg-white dark:bg-stone-800 hover:bg-stone-50 dark:hover:bg-stone-700 text-stone-900 dark:text-stone-100 border border-stone-200 dark:border-stone-700 rounded-xl text-xs font-semibold shadow-xs flex items-center space-x-1.5 transition-all"
+            >
+              <Plus className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              <span>Add Another Outfit</span>
+            </button>
           </div>
         </div>
       ) : (
@@ -377,7 +503,7 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
                 </div>
 
                 <button
-                  onClick={() => handleSwap(rec.outfit.id)}
+                  onClick={() => handleSwap(rec.outfit.id, todayLogs[0]?.id ?? null)}
                   className="w-full py-2 bg-stone-50 dark:bg-stone-800 hover:bg-stone-100 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-300 rounded-xl text-xs font-semibold transition-colors border border-stone-200 dark:border-stone-700 flex items-center justify-center space-x-1"
                 >
                   <span>Select for Today</span>
@@ -390,13 +516,13 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
       )}
 
       {/* Outfit Swapper Modal */}
-      {showSwapModal && (
+      {swapTargetLogId !== undefined && (
         <div className="fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[85vh] flex flex-col border border-stone-200 dark:border-stone-800">
             <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
               <h3 className="text-lg font-bold font-serif text-stone-900 dark:text-stone-100">Choose a Different Outfit</h3>
               <button
-                onClick={() => setShowSwapModal(false)}
+                onClick={() => setSwapTargetLogId(undefined)}
                 className="text-stone-400 hover:text-stone-600 dark:hover:text-stone-300 text-sm font-semibold"
               >
                 Cancel
@@ -407,7 +533,7 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
               {allOutfits.map((outfit) => (
                 <div
                   key={outfit.id}
-                  onClick={() => handleSwap(outfit.id)}
+                  onClick={() => handleSwap(outfit.id, swapTargetLogId)}
                   className="p-3.5 rounded-2xl border border-stone-200 dark:border-stone-700 hover:border-amber-500 hover:bg-amber-50/40 dark:hover:bg-amber-950/20 cursor-pointer transition-all flex items-center justify-between"
                 >
                   <div>
@@ -425,8 +551,98 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
         </div>
       )}
 
+      {/* Add Additional Outfit for Another Event Modal */}
+      {showAddOutfitModal && (
+        <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[88vh] flex flex-col border border-stone-200 dark:border-stone-800">
+            <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                  Multi-Event Day
+                </span>
+                <h3 className="text-lg font-bold font-serif text-stone-900 dark:text-stone-100">
+                  Add Another Outfit for Today
+                </h3>
+              </div>
+              <button
+                onClick={() => setShowAddOutfitModal(false)}
+                className="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Event / Setting selector */}
+            <div className="space-y-2">
+              <label className="text-xs font-semibold text-stone-700 dark:text-stone-300 flex items-center space-x-1.5">
+                <Tag className="w-3.5 h-3.5 text-stone-400" />
+                <span>What event is this outfit for?</span>
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {EVENT_TAG_PRESETS.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setAddEventTag(tag)}
+                    className={`text-xs px-2.5 py-1 rounded-lg border font-medium transition-colors ${
+                      addEventTag === tag
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-stone-50 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border-stone-200 dark:border-stone-700 hover:bg-stone-100'
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                value={addEventTag}
+                onChange={(e) => setAddEventTag(e.target.value)}
+                placeholder="Or enter a custom event (e.g. Evening Gala, Dinner)..."
+                className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-xs text-stone-800 dark:text-stone-200 focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+            </div>
+
+            {/* Planned vs Worn toggle */}
+            <label className="flex items-center space-x-2 text-xs text-stone-600 dark:text-stone-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={addMarkWorn}
+                onChange={(e) => setAddMarkWorn(e.target.checked)}
+                className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
+              />
+              <span>Mark as already worn now (updates wear counts immediately)</span>
+            </label>
+
+            {/* Outfit picker */}
+            <div className="overflow-y-auto space-y-2.5 flex-1 pr-1">
+              {allOutfits.map((outfit) => (
+                <div
+                  key={outfit.id}
+                  onClick={() => !isConfirming && handleAddAnotherOutfit(outfit.id)}
+                  className="p-3.5 rounded-2xl border border-stone-200 dark:border-stone-700 hover:border-amber-500 hover:bg-amber-50/40 dark:hover:bg-amber-950/20 cursor-pointer transition-all flex items-center justify-between"
+                >
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-stone-400 dark:text-stone-500">{outfit.occasion}</span>
+                    <h4 className="font-bold text-stone-900 dark:text-stone-100 text-sm">{outfit.name}</h4>
+                    <p className="text-xs text-stone-500 dark:text-stone-400">{outfit.items?.length || 0} items</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isConfirming}
+                    className="px-3 py-1.5 bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-950 text-xs font-medium rounded-lg"
+                  >
+                    Add
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Confirm Wear & Event Tag / Selfie Modal */}
-      {showConfirmModal && currentOutfit && (
+      {confirmTargetSlot?.outfit && (
         <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl border border-stone-200 dark:border-stone-800 my-8">
             <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
@@ -435,11 +651,11 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
                   Log Today's Look
                 </span>
                 <h3 className="text-lg font-bold font-serif text-stone-900 dark:text-stone-100">
-                  {currentOutfit.name}
+                  {confirmTargetSlot.outfit.name}
                 </h3>
               </div>
               <button
-                onClick={() => setShowConfirmModal(false)}
+                onClick={() => setConfirmTargetSlot(null)}
                 className="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200"
               >
                 <X className="w-5 h-5" />
@@ -458,7 +674,7 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
                 </span>
               </label>
               <div className="flex flex-wrap gap-1.5">
-                {['Work', 'Date Night', 'Casual', 'Formal', 'Gym', 'Party', 'Travel'].map((tag) => (
+                {EVENT_TAG_PRESETS.map((tag) => (
                   <button
                     key={tag}
                     type="button"
@@ -529,7 +745,7 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
         isOpen={isBriefingOpen}
         onClose={() => setIsBriefingOpen(false)}
         tempUnit={tempUnit}
-        onWearOutfit={(outfitId) => handleSwap(outfitId)}
+        onWearOutfit={(outfitId) => handleSwap(outfitId, todayLogs[0]?.id ?? null)}
         onGoToLaundry={onGoToLaundry}
       />
     </div>

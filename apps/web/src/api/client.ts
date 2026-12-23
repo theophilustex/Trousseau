@@ -246,8 +246,8 @@ export const ApiClient = {
   },
 
   // Daily Wear Logs & Check-in
-  async getTodayLog(): Promise<{ log: WearLog | null; date: string }> {
-    return this.request<{ log: WearLog | null; date: string }>('/api/wear-logs/today');
+  async getTodayLog(): Promise<{ log: WearLog | null; logs: WearLog[]; date: string }> {
+    return this.request<{ log: WearLog | null; logs: WearLog[]; date: string }>('/api/wear-logs/today');
   },
 
   async logWear(input: CreateWearLogInput): Promise<{ log: WearLog }> {
@@ -271,6 +271,12 @@ export const ApiClient = {
     });
   },
 
+  async deleteWearLog(logId: string): Promise<{ success: boolean }> {
+    return this.request<{ success: boolean }>(`/api/wear-logs/${logId}`, {
+      method: 'DELETE'
+    });
+  },
+
   async getWearHistory(limit?: number): Promise<{ logs: WearLog[] }> {
     const query = limit ? `?limit=${limit}` : '';
     return this.request<{ logs: WearLog[] }>(`/api/wear-logs${query}`);
@@ -288,6 +294,10 @@ export const ApiClient = {
     if (filters?.targetDate) params.append('targetDate', filters.targetDate);
     const queryString = params.toString() ? `?${params.toString()}` : '';
     return this.request<{ recommendations: OutfitRecommendation[] }>(`/api/recommendations${queryString}`);
+  },
+
+  async getUpcomingPlan(days: number = 7): Promise<{ days: number; generatedAt: string; plan: import('@trousseau/shared').UpcomingDayPlan[] }> {
+    return this.request(`/api/recommendations/upcoming?days=${encodeURIComponent(days)}`);
   },
 
   // Trips & Smart Packing

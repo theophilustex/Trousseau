@@ -11,7 +11,9 @@ import {
   X,
   Upload,
   Sparkles,
-  Layers
+  Layers,
+  Plus,
+  Trash2
 } from 'lucide-react';
 import type { WearLog, Outfit, ClothingItem, TemperatureUnit } from '@trousseau/shared';
 import { ApiClient } from '../api/client.js';
@@ -103,19 +105,52 @@ export const StyleCalendar: React.FC<StyleCalendarProps> = ({
     return map;
   }, [logs]);
 
+  const selectExistingLog = (log: WearLog) => {
+    setEditingLog(log);
+    setSelectedOutfitId(log.outfitId || (outfits[0]?.id ?? ''));
+    setSelectedEventTag(log.eventTag || '');
+    setNotes(log.notes || '');
+    setSelfieFile(null);
+    setSelfiePreview(log.photoUrl || null);
+  };
+
+  const startNewLogForSelectedDay = () => {
+    setEditingLog(null);
+    setSelectedOutfitId(outfits[0]?.id ?? '');
+    setSelectedEventTag('');
+    setNotes('');
+    setSelfieFile(null);
+    setSelfiePreview(null);
+  };
+
+  const handleDeleteDayLog = async (logId: string) => {
+    if (!confirm('Remove this outfit log from this day?')) return;
+    setIsSaving(true);
+    try {
+      await ApiClient.deleteWearLog(logId);
+      await loadLogs();
+      await onRefresh();
+      closeDayDrawer();
+    } catch (err) {
+      console.error('Failed to delete wear log:', err);
+      alert('Failed to delete outfit log.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   // Open day drawer
   const handleSelectDay = (dayNum: number) => {
     const dStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
     setSelectedDayStr(dStr);
-    
+
     const dayLogs = logsByDate.get(dStr);
     const existingLog = dayLogs ? dayLogs[0] : null;
-    setEditingLog(existingLog);
-    setSelectedOutfitId(existingLog?.outfitId || (outfits[0]?.id ?? ''));
-    setSelectedEventTag(existingLog?.eventTag || '');
-    setNotes(existingLog?.notes || '');
-    setSelfieFile(null);
-    setSelfiePreview(existingLog?.photoUrl || null);
+    if (existingLog) {
+      selectExistingLog(existingLog);
+    } else {
+      startNewLogForSelectedDay();
+    }
   };
 
   const closeDayDrawer = () => {
@@ -377,6 +412,46 @@ export const StyleCalendar: React.FC<StyleCalendarProps> = ({
               </button>
             </div>
 
+            {/* Multi-Outfit Selector for Selected Day */}
+            {((logsByDate.get(selectedDayStr) || []).length > 0) && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-stone-500 dark:text-stone-400">
+                    Outfits on this day ({(logsByDate.get(selectedDayStr) || []).length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={startNewLogForSelectedDay}
+                    className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center space-x-1 transition-colors ${
+                      editingLog === null
+                        ? 'bg-amber-600 text-white'
+                        : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100'
+                    }`}
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add Another Outfit</span>
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(logsByDate.get(selectedDayStr) || []).map((log, i) => (
+                    <button
+                      key={log.id}
+                      type="button"
+                      onClick={() => selectExistingLog(log)}
+                      className={`text-xs px-2.5 py-1.5 rounded-xl border font-medium transition-colors flex items-center space-x-1.5 ${
+                        editingLog?.id === log.id
+                          ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-950 border-stone-900 dark:border-stone-100'
+                          : 'bg-stone-50 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border-stone-200 dark:border-stone-700 hover:border-amber-400'
+                      }`}
+                    >
+                      <span>#{i + 1}</span>
+                      <span className="truncate max-w-[120px]">{log.eventTag || getOutfitForLog(log)?.name || 'Outfit'}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Outfit Selection */}
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-stone-700 dark:text-stone-300 flex items-center space-x-1.5">
@@ -497,29 +572,44 @@ export const StyleCalendar: React.FC<StyleCalendarProps> = ({
             </div>
 
             {/* Save / Action */}
-            <div className="flex items-center justify-end space-x-2 pt-2 border-t border-stone-100 dark:border-stone-800">
-              <button
-                type="button"
-                onClick={closeDayDrawer}
-                className="px-4 py-2 text-xs font-semibold text-stone-600 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800 rounded-xl"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveDayLog}
-                disabled={isSaving}
-                className="px-5 py-2 bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white text-white dark:text-stone-950 text-xs font-semibold rounded-xl shadow-xs disabled:opacity-50 transition-all flex items-center space-x-1.5"
-              >
-                {isSaving ? (
-                  <span>Saving...</span>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                    <span>Save Daily Entry</span>
-                  </>
+            <div className="flex items-center justify-between pt-2 border-t border-stone-100 dark:border-stone-800">
+              <div>
+                {editingLog && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteDayLog(editingLog.id)}
+                    disabled={isSaving}
+                    className="px-3 py-2 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-xl flex items-center space-x-1 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remove</span>
+                  </button>
                 )}
-              </button>
+              </div>
+              <div className="flex items-center space-x-2">
+                <button
+                  type="button"
+                  onClick={closeDayDrawer}
+                  className="px-4 py-2 text-xs font-semibold text-stone-600 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800 rounded-xl"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveDayLog}
+                  disabled={isSaving}
+                  className="px-5 py-2 bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white text-white dark:text-stone-950 text-xs font-semibold rounded-xl shadow-xs disabled:opacity-50 transition-all flex items-center space-x-1.5"
+                >
+                  {isSaving ? (
+                    <span>Saving...</span>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                      <span>{editingLog ? 'Update Entry' : 'Add Outfit to Day'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>

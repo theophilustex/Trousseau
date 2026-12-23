@@ -1,6 +1,7 @@
 import {
   type Outfit,
   type OutfitRecommendation,
+  type UpcomingDayPlan,
   type WeatherForecast,
   type Occasion
 } from '@trousseau/shared';
@@ -218,5 +219,72 @@ export class RecommendationService {
     scoredOutfits.sort((a, b) => b.score - a.score);
 
     return scoredOutfits;
+  }
+
+  /**
+   * Generates a multi-day upcoming outfit plan (e.g. next 7 days) for travel / offline caching.
+   * Rotates through eligible outfits across consecutive days so the user sees varied upcoming looks,
+   * while preserving any outfits the user has already explicitly planned/logged for specific dates.
+   */
+  static async getUpcomingPlan(userId: string, days = 7): Promise<UpcomingDayPlan[]> {
+    const safeDays = Math.min(30, Math.max(1, Math.floor(Number(days) || 7)));
+
+    const [recommendations, allOutfits] = await Promise.all([
+      this.getRecommendations(userId),
+      OutfitService.list(userId)
+    ]);
+
+    // Pool of candidate outfits ordered by recommendation score; fall back to all outfits if none are currently clean
+    const candidatePool: Array<{ outfit: Outfit; reason?: string }> =
+      recommendations.length > 0
+        ? recommendations.map((r) => ({ outfit: r.outfit, reason: r.reason }))
+        : allOutfits.map((o) => ({ outfit: o, reason: 'Saved outfit from your wardrobe' }));
+
+    const plan: UpcomingDayPlan[] = [];
+    const recentlyPickedIds: string[] = [];
+    const baseDate = new Date();
+    baseDate.setHours(12, 0, 0, 0);
+
+    for (let offset = 0; offset < safeDays; offset++) {
+      const target = new Date(baseDate.getTime() + offset * 24 * 60 * 60 * 1000);
+      const dateStr = target.toISOString().split('T')[0];
+
+      const plannedLogs = await WearLogService.getAllByDate(userId, dateStr);
+
+      let chosen: { outfit: Outfit; reason?: string } | null = null;
+      if (candidatePool.length > 0) {
+        // Prefer an outfit not already picked in the current rotation window
+        const unused = candidatePool.find((c) => !recentlyPickedIds.includes(c.outfit.id));
+        if (unused) {
+          chosen = unused;
+        } else {
+          // Cycle cleanly once all distinct outfits have been used
+          chosen = candidatePool[offset % candidatePool.length];
+        }
+
+        recentlyPickedIds.push(chosen.outfit.id);
+        if (recentlyPickedIds.length >= candidatePool.length) {
+          recentlyPickedIds.length = 0;
+        }
+      }
+
+      // If the user already logged an outfit for this date, also record it in rotation so next day varies
+      if (plannedLogs.length > 0 && plannedLogs[0].outfitId) {
+        const loggedOutfit = allOutfits.find((o) => o.id === plannedLogs[0].outfitId);
+        if (loggedOutfit && !recentlyPickedIds.includes(loggedOutfit.id)) {
+          recentlyPickedIds.push(loggedOutfit.id);
+        }
+      }
+
+      plan.push({
+        date: dateStr,
+        dayOffset: offset,
+        plannedLogs,
+        recommendedOutfit: chosen?.outfit ?? null,
+        recommendationReason: chosen?.reason
+      });
+    }
+
+    return plan;
   }
 }

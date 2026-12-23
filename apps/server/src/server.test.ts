@@ -255,11 +255,12 @@ describe('Trousseau Core Engine Tests', () => {
   });
 
   it('11. Applies "Don\'t Repeat" rules for recurring context tags', async () => {
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().split('T')[0];
     // Log wearing outfit for "Work"
     await WearLogService.create(userId, {
       outfitId,
       itemIds: [topItemId, bottomItemId],
-      date: '2026-11-24',
+      date: yesterday,
       status: 'worn',
       eventTag: 'Work'
     });
@@ -389,5 +390,67 @@ describe('Trousseau Core Engine Tests', () => {
     const errLogs = ServerLogService.list({ level: 'error', search: 'Simulated error' });
     expect(errLogs.total).toBeGreaterThanOrEqual(1);
     expect(errLogs.logs[0].details?.code).toBe('E_TEST');
+  });
+
+  it('16. Supports multiple outfits/events in the same day', async () => {
+    const multiDate = '2026-12-25';
+
+    // First outfit of the day (Work)
+    const morningLog = await WearLogService.create(userId, {
+      outfitId,
+      itemIds: [topItemId, bottomItemId],
+      date: multiDate,
+      status: 'worn',
+      eventTag: 'Work'
+    });
+
+    // Second outfit of the same day (Date Night)
+    const eveningLog = await WearLogService.create(userId, {
+      outfitId,
+      itemIds: [jacketItemId, bottomItemId],
+      date: multiDate,
+      status: 'planned',
+      eventTag: 'Date Night'
+    });
+
+    expect(morningLog.id).not.toBe(eveningLog.id);
+
+    const allForDay = await WearLogService.getAllByDate(userId, multiDate);
+    expect(allForDay.length).toBe(2);
+    expect(allForDay[0].eventTag).toBe('Work');
+    expect(allForDay[1].eventTag).toBe('Date Night');
+
+    // Confirm second outfit
+    const confirmedEvening = await WearLogService.confirmWear(userId, eveningLog.id, {
+      status: 'worn',
+      eventTag: 'Date Night'
+    });
+    expect(confirmedEvening.status).toBe('worn');
+
+    // Delete second outfit slot
+    const deleted = await WearLogService.delete(userId, eveningLog.id);
+    expect(deleted).toBe(true);
+
+    const remaining = await WearLogService.getAllByDate(userId, multiDate);
+    expect(remaining.length).toBe(1);
+    expect(remaining[0].id).toBe(morningLog.id);
+  });
+
+  it('17. Generates multi-day upcoming outfit plan for offline travel sync', async () => {
+    const plan7 = await RecommendationService.getUpcomingPlan(userId, 7);
+    expect(plan7.length).toBe(7);
+
+    // Dates should be sequential and distinct
+    const uniqueDates = new Set(plan7.map((d) => d.date));
+    expect(uniqueDates.size).toBe(7);
+    expect(plan7[0].dayOffset).toBe(0);
+    expect(plan7[6].dayOffset).toBe(6);
+
+    // Should provide a recommended outfit for each day
+    expect(plan7[0].recommendedOutfit).not.toBeNull();
+
+    // Custom day count (e.g. 10 days)
+    const plan10 = await RecommendationService.getUpcomingPlan(userId, 10);
+    expect(plan10.length).toBe(10);
   });
 });

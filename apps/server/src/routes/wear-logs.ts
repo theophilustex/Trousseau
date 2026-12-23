@@ -12,11 +12,11 @@ export async function wearLogRoutes(fastify: FastifyInstance) {
     return reply.send({ logs });
   });
 
-  // Today's log / plan
+  // Today's logs / plans (supports multiple outfits per day; keeps `log` for backwards compatibility)
   fastify.get('/today', async (request: any, reply: FastifyReply) => {
     const today = new Date().toISOString().split('T')[0];
-    const log = await WearLogService.getByDate(request.user.id, today);
-    return reply.send({ log, date: today });
+    const logs = await WearLogService.getAllByDate(request.user.id, today);
+    return reply.send({ log: logs[0] ?? null, logs, date: today });
   });
 
   // Create or plan a wear log
@@ -37,5 +37,14 @@ export async function wearLogRoutes(fastify: FastifyInstance) {
   fastify.patch('/:id', async (request: any, reply: FastifyReply) => {
     const log = await WearLogService.update(request.user.id, request.params.id, request.body as any);
     return reply.send({ log });
+  });
+
+  // Remove a wear log slot (e.g. extra outfit planned for a day)
+  fastify.delete('/:id', async (request: any, reply: FastifyReply) => {
+    const deleted = await WearLogService.delete(request.user.id, request.params.id);
+    if (!deleted) {
+      return reply.status(404).send({ error: 'Wear log not found' });
+    }
+    return reply.send({ success: true });
   });
 }

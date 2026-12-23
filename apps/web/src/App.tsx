@@ -31,7 +31,7 @@ export const App: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<string>('today');
   const [items, setItems] = useState<ClothingItem[]>([]);
   const [outfits, setOutfits] = useState<Outfit[]>([]);
-  const [todayLog, setTodayLog] = useState<WearLog | null>(null);
+  const [todayLogs, setTodayLogs] = useState<WearLog[]>([]);
   const [weather, setWeather] = useState<WeatherForecast | null>(null);
   const [recommendations, setRecommendations] = useState<OutfitRecommendation[]>([]);
 
@@ -122,7 +122,7 @@ export const App: React.FC = () => {
 
       setItems(itemsRes.items);
       setOutfits(outfitsRes.outfits);
-      setTodayLog(todayRes.log);
+      setTodayLogs(todayRes.logs || (todayRes.log ? [todayRes.log] : []));
       setWeather(weatherRes.forecast);
       setRecommendations(recsRes.recommendations);
     } catch (err) {
@@ -181,7 +181,8 @@ export const App: React.FC = () => {
     status: 'worn' | 'skipped',
     replacementOutfitId?: string,
     eventTag?: string,
-    photoFile?: File
+    photoFile?: File,
+    targetLogId?: string
   ) => {
     let photoUrl: string | undefined;
     if (photoFile) {
@@ -193,8 +194,10 @@ export const App: React.FC = () => {
       }
     }
 
-    if (todayLog) {
-      await ApiClient.confirmWear(todayLog.id, {
+    const logIdToConfirm = targetLogId ?? todayLogs[0]?.id;
+
+    if (logIdToConfirm) {
+      await ApiClient.confirmWear(logIdToConfirm, {
         status,
         replacementOutfitId,
         eventTag,
@@ -202,11 +205,11 @@ export const App: React.FC = () => {
       });
     } else {
       // Find default or replacement outfit
-      const targetOutfitId = replacementOutfitId || outfits[0]?.id;
+      const targetOutfitId = replacementOutfitId || recommendations[0]?.outfit?.id || outfits[0]?.id;
       if (targetOutfitId) {
         const targetOutfit = outfits.find(o => o.id === targetOutfitId);
         if (targetOutfit) {
-          const newLog = await ApiClient.logWear({
+          await ApiClient.logWear({
             outfitId: targetOutfit.id,
             itemIds: targetOutfit.itemIds,
             date: new Date().toISOString().split('T')[0],
@@ -214,24 +217,29 @@ export const App: React.FC = () => {
             eventTag,
             photoUrl
           });
-          setTodayLog(newLog.log);
         }
       }
     }
     await loadAllData();
   };
 
-  const handlePlanOutfit = async (outfitId: string) => {
+  const handlePlanOutfit = async (outfitId: string, eventTag?: string, status: 'planned' | 'worn' = 'planned') => {
     const outfit = outfits.find(o => o.id === outfitId);
     if (!outfit) return;
 
-    const res = await ApiClient.logWear({
+    await ApiClient.logWear({
       outfitId,
       itemIds: outfit.itemIds,
       date: new Date().toISOString().split('T')[0],
-      status: 'planned'
+      status,
+      eventTag
     });
-    setTodayLog(res.log);
+    await loadAllData();
+  };
+
+  const handleRemoveTodayOutfit = async (logId: string) => {
+    await ApiClient.deleteWearLog(logId);
+    await loadAllData();
   };
 
   const handleLogout = () => {
@@ -283,12 +291,13 @@ export const App: React.FC = () => {
         {currentTab === 'today' && (
           <TodayPlanner
             weather={weather}
-            todayLog={todayLog}
+            todayLogs={todayLogs}
             recommendations={recommendations}
             allOutfits={outfits}
             tempUnit={tempUnit}
             onConfirmTodayWear={handleConfirmTodayWear}
             onPlanOutfit={handlePlanOutfit}
+            onRemoveTodayOutfit={handleRemoveTodayOutfit}
             onGoToOutfitBuilder={() => setCurrentTab('outfits')}
             onGoToWardrobe={() => setCurrentTab('wardrobe')}
             onGoToLaundry={() => setCurrentTab('laundry')}

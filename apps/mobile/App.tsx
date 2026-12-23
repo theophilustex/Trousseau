@@ -13,6 +13,8 @@ import {
   SafeAreaView,
   StatusBar
 } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
+import { formatTemp, type TemperatureUnit } from '@trousseau/shared';
 
 interface WeatherData {
   tempCurrentC: number;
@@ -26,10 +28,16 @@ interface ClothingItem {
   id: string;
   name: string;
   category: string;
-  thumbnailUrl?: string;
-  imageUrl?: string;
+  brand?: string | null;
+  season?: string;
+  thumbnailUrl?: string | null;
+  imageUrl?: string | null;
   wearsSinceWash: number;
   maxWearsBeforeWash: number;
+  totalLifetimeWears?: number;
+  totalWashes?: number;
+  price?: number | null;
+  costPerWear?: number | null;
   status: string;
 }
 
@@ -37,14 +45,146 @@ interface Outfit {
   id: string;
   name: string;
   occasion: string;
+  season?: string;
+  wearCount?: number;
   items?: ClothingItem[];
   itemIds: string[];
 }
 
-import * as SecureStore from 'expo-secure-store';
-import { formatTemp, type TemperatureUnit } from '@trousseau/shared';
+interface WearLogItem {
+  id: string;
+  outfitId?: string | null;
+  outfitName?: string | null;
+  itemIds: string[];
+  date: string;
+  status: 'planned' | 'worn' | 'skipped';
+  eventTag?: string | null;
+  notes?: string | null;
+  photoUrl?: string | null;
+}
+
+interface DailySlot {
+  key: string;
+  log: WearLogItem | null;
+  outfit: Outfit | null;
+}
+
+interface UpcomingDayPlanItem {
+  date: string;
+  dayOffset: number;
+  plannedLogs: WearLogItem[];
+  recommendedOutfit: Outfit | null;
+  recommendationReason?: string;
+}
+
+interface OfflineSnapshot {
+  syncedAt: string;
+  forecastDays: number;
+  weather: WeatherData | null;
+  todayLogs: WearLogItem[];
+  recommendedOutfit: Outfit | null;
+  upcomingPlan: UpcomingDayPlanItem[];
+  allOutfits: Outfit[];
+  allItems: ClothingItem[];
+}
 
 type MobileAuthMode = 'login' | 'register' | 'reset';
+type MobileTab = 'today' | 'wardrobe' | 'outfits' | 'laundry';
+
+const WARDROBE_CATEGORIES = ['all', 'tops', 'bottoms', 'outerwear', 'footwear', 'dresses', 'accessories'];
+const EVENT_TAG_PRESETS = ['Work', 'Date Night', 'Casual', 'Formal', 'Gym', 'Party', 'Travel'];
+const FORECAST_DAY_PRESETS = [3, 5, 7, 10, 14, 21, 30];
+
+// Resilient offline cache: prefers expo-file-system (no size limit), falls back to chunked SecureStore
+function getExpoFileSystem(): any {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require('expo-file-system');
+  } catch {
+    return null;
+  }
+}
+
+const OFFLINE_CACHE_FILENAME = 'trousseau_offline_cache.json';
+const SECURE_STORE_CHUNK_SIZE = 1800;
+
+async function saveOfflineSnapshot(snapshot: OfflineSnapshot): Promise<void> {
+  const serialized = JSON.stringify(snapshot);
+  const fs = getExpoFileSystem();
+  if (fs?.documentDirectory && fs?.writeAsStringAsync) {
+    try {
+      await fs.writeAsStringAsync(`${fs.documentDirectory}${OFFLINE_CACHE_FILENAME}`, serialized);
+      return;
+    } catch {
+      // fall through to SecureStore fallback
+    }
+  }
+
+  try {
+    const chunks: string[] = [];
+    for (let i = 0; i < serialized.length; i += SECURE_STORE_CHUNK_SIZE) {
+      chunks.push(serialized.slice(i, i + SECURE_STORE_CHUNK_SIZE));
+    }
+    await SecureStore.setItemAsync('trousseau_cache_chunks', String(chunks.length));
+    for (let i = 0; i < chunks.length; i++) {
+      await SecureStore.setItemAsync(`trousseau_cache_${i}`, chunks[i]);
+    }
+  } catch {
+    // ignore storage errors gracefully
+  }
+}
+
+async function loadOfflineSnapshot(): Promise<OfflineSnapshot | null> {
+  const fs = getExpoFileSystem();
+  if (fs?.documentDirectory && fs?.readAsStringAsync) {
+    try {
+      const path = `${fs.documentDirectory}${OFFLINE_CACHE_FILENAME}`;
+      const info = fs.getInfoAsync ? await fs.getInfoAsync(path) : { exists: true };
+      if (info?.exists) {
+        const raw = await fs.readAsStringAsync(path);
+        if (raw) return JSON.parse(raw) as OfflineSnapshot;
+      }
+    } catch {
+      // fall through to SecureStore fallback
+    }
+  }
+
+  try {
+    const countStr = await SecureStore.getItemAsync('trousseau_cache_chunks');
+    const count = countStr ? parseInt(countStr, 10) : 0;
+    if (!count || Number.isNaN(count)) return null;
+    let combined = '';
+    for (let i = 0; i < count; i++) {
+      const part = await SecureStore.getItemAsync(`trousseau_cache_${i}`);
+      if (part === null) return null;
+      combined += part;
+    }
+    return JSON.parse(combined) as OfflineSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+async function clearOfflineSnapshot(): Promise<void> {
+  const fs = getExpoFileSystem();
+  if (fs?.documentDirectory && fs?.deleteAsync) {
+    try {
+      await fs.deleteAsync(`${fs.documentDirectory}${OFFLINE_CACHE_FILENAME}`, { idempotent: true });
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    const countStr = await SecureStore.getItemAsync('trousseau_cache_chunks');
+    const count = countStr ? parseInt(countStr, 10) : 0;
+    for (let i = 0; i < count; i++) {
+      await SecureStore.deleteItemAsync(`trousseau_cache_${i}`);
+    }
+    await SecureStore.deleteItemAsync('trousseau_cache_chunks');
+  } catch {
+    // ignore
+  }
+}
 
 function normalizeServerUrl(raw: string): { url: string; warning?: string; error?: string } {
   let trimmed = raw.trim();
@@ -84,7 +224,8 @@ export default function App() {
   const [isConnected, setIsConnected] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
-  // User preferences
+  // Navigation & preferences
+  const [activeTab, setActiveTab] = useState<MobileTab>('today');
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [tempUnit, setTempUnit] = useState<TemperatureUnit>('C');
 
@@ -111,27 +252,70 @@ export default function App() {
   const [changePwError, setChangePwError] = useState<string | null>(null);
   const [changePwLoading, setChangePwLoading] = useState(false);
 
-  // Daily State
+  // Core Data State
   const [weather, setWeather] = useState<WeatherData | null>(null);
-  const [todayOutfit, setTodayOutfit] = useState<Outfit | null>(null);
-  const [todayLogId, setTodayLogId] = useState<string | null>(null);
-  const [isWornToday, setIsWornToday] = useState(false);
+  const [todayLogs, setTodayLogs] = useState<WearLogItem[]>([]);
+  const [recommendedOutfit, setRecommendedOutfit] = useState<Outfit | null>(null);
+  const [upcomingPlan, setUpcomingPlan] = useState<UpcomingDayPlanItem[]>([]);
   const [allOutfits, setAllOutfits] = useState<Outfit[]>([]);
+  const [allItems, setAllItems] = useState<ClothingItem[]>([]);
 
-  // Swap modal
-  const [isSwapModalVisible, setIsSwapModalVisible] = useState(false);
+  // Offline / Travel Mode state
+  const [forecastDays, setForecastDays] = useState<number>(7);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState<boolean>(false);
+  const [isDaysModalVisible, setIsDaysModalVisible] = useState<boolean>(false);
+  const [customDaysInput, setCustomDaysInput] = useState<string>('7');
 
-  // Auto-restore session from device storage on launch
+  // Wardrobe filters & detail modal
+  const [wardrobeCategory, setWardrobeCategory] = useState<string>('all');
+  const [wardrobeSearch, setWardrobeSearch] = useState<string>('');
+  const [selectedItem, setSelectedItem] = useState<ClothingItem | null>(null);
+
+  // Today modals: Swap, Confirm with Event Tag, Add Additional Outfit
+  const [swapTargetLogId, setSwapTargetLogId] = useState<string | null | undefined>(undefined);
+  const [confirmTargetSlot, setConfirmTargetSlot] = useState<DailySlot | null>(null);
+  const [confirmEventTag, setConfirmEventTag] = useState<string>('Casual');
+  const [isAddOutfitModalVisible, setIsAddOutfitModalVisible] = useState(false);
+  const [addEventTag, setAddEventTag] = useState<string>('Date Night');
+  const [addMarkWorn, setAddMarkWorn] = useState<boolean>(false);
+
+  // Auto-restore session AND offline cache from device storage on launch (never forces re-login when offline)
   useEffect(() => {
     (async () => {
       try {
-        const savedUrl = await SecureStore.getItemAsync('trousseau_server_url');
+        const [savedUrl, savedToken, savedDaysStr, cached] = await Promise.all([
+          SecureStore.getItemAsync('trousseau_server_url'),
+          SecureStore.getItemAsync('trousseau_token'),
+          SecureStore.getItemAsync('trousseau_forecast_days'),
+          loadOfflineSnapshot()
+        ]);
+
+        const restoredDays = savedDaysStr ? Math.min(30, Math.max(1, parseInt(savedDaysStr, 10) || 7)) : 7;
+        setForecastDays(restoredDays);
+        setCustomDaysInput(String(restoredDays));
+
         if (savedUrl) setServerUrl(savedUrl);
-        const savedToken = await SecureStore.getItemAsync('trousseau_token');
+
+        if (cached) {
+          setWeather(cached.weather);
+          setTodayLogs(cached.todayLogs || []);
+          setRecommendedOutfit(cached.recommendedOutfit || null);
+          setUpcomingPlan(cached.upcomingPlan || []);
+          setAllOutfits(cached.allOutfits || []);
+          setAllItems(cached.allItems || []);
+          setLastSyncedAt(cached.syncedAt || null);
+        }
+
         if (savedToken && savedUrl) {
           setToken(savedToken);
           setIsConnected(true);
-          await loadDashboardData(savedToken, savedUrl);
+          // Sync silently in the background; if traveling without internet, stay in app with cached outfits
+          await loadDashboardData(savedToken, savedUrl, restoredDays, true);
+        } else if (cached) {
+          // Even if token wasn't found but cache exists, let user view their cached outfits offline
+          setIsConnected(true);
+          setIsOffline(true);
         }
       } catch {
         // Fallback gracefully to login screen
@@ -449,88 +633,154 @@ export default function App() {
   const handleLogout = async () => {
     try {
       await SecureStore.deleteItemAsync('trousseau_token');
+      await clearOfflineSnapshot();
     } catch {
       // ignore
     }
     setToken('');
     setIsConnected(false);
+    setIsOffline(false);
   };
 
-  const loadDashboardData = async (authToken?: string, serverUrlOverride?: string) => {
+  const loadDashboardData = async (
+    authToken?: string,
+    serverUrlOverride?: string,
+    daysOverride?: number,
+    silentOnOffline = false
+  ) => {
     setIsLoading(true);
     try {
       const activeToken = authToken || token;
       const activeUrl = serverUrlOverride || serverUrl;
+      const daysToFetch = daysOverride ?? forecastDays;
 
-      // 1. Fetch weather
-      const weatherRes = await apiRequest('/api/weather/current', {}, activeToken, activeUrl).catch(() => ({
-        forecast: {
-          tempCurrentC: 21,
-          tempHighC: 24,
-          tempLowC: 17,
-          description: 'Mild & pleasant',
-          isRaining: false
-        }
-      }));
-      setWeather(weatherRes.forecast);
-
-      // 2. Fetch today's plan
-      const todayRes = await apiRequest('/api/wear-logs/today', {}, activeToken, activeUrl);
-      setTodayLogId(todayRes.log?.id || null);
-      setIsWornToday(todayRes.log?.status === 'worn');
-
-      // 3. Fetch recommendations & all outfits
-      const [recsRes, outfitsRes] = await Promise.all([
+      const [weatherRes, todayRes, recsRes, upcomingRes, outfitsRes, itemsRes] = await Promise.all([
+        apiRequest('/api/weather/current', {}, activeToken, activeUrl).catch(() => ({
+          forecast: {
+            tempCurrentC: 21,
+            tempHighC: 24,
+            tempLowC: 17,
+            description: 'Mild & pleasant',
+            isRaining: false
+          }
+        })),
+        apiRequest('/api/wear-logs/today', {}, activeToken, activeUrl),
         apiRequest('/api/recommendations', {}, activeToken, activeUrl),
-        apiRequest('/api/outfits', {}, activeToken, activeUrl)
+        apiRequest(`/api/recommendations/upcoming?days=${daysToFetch}`, {}, activeToken, activeUrl).catch(() => ({
+          plan: []
+        })),
+        apiRequest('/api/outfits', {}, activeToken, activeUrl),
+        apiRequest('/api/items', {}, activeToken, activeUrl)
       ]);
 
-      setAllOutfits(outfitsRes.outfits || []);
+      const fetchedWeather: WeatherData = weatherRes.forecast;
+      const logsForToday: WearLogItem[] = todayRes.logs || (todayRes.log ? [todayRes.log] : []);
+      const fetchedOutfits: Outfit[] = outfitsRes.outfits || [];
+      const fetchedItems: ClothingItem[] = itemsRes.items || [];
+      const fetchedRecOutfit: Outfit | null =
+        recsRes.recommendations?.[0]?.outfit || fetchedOutfits[0] || null;
+      const fetchedUpcoming: UpcomingDayPlanItem[] = upcomingRes.plan || [];
+      const syncedAt = new Date().toISOString();
 
-      if (todayRes.log?.outfitId) {
-        const planned = outfitsRes.outfits.find((o: Outfit) => o.id === todayRes.log.outfitId);
-        setTodayOutfit(planned || recsRes.recommendations?.[0]?.outfit || null);
-      } else {
-        setTodayOutfit(recsRes.recommendations?.[0]?.outfit || outfitsRes.outfits?.[0] || null);
-      }
+      setWeather(fetchedWeather);
+      setTodayLogs(logsForToday);
+      setAllOutfits(fetchedOutfits);
+      setAllItems(fetchedItems);
+      setRecommendedOutfit(fetchedRecOutfit);
+      setUpcomingPlan(fetchedUpcoming);
+      setLastSyncedAt(syncedAt);
+      setIsOffline(false);
+
+      // Persist full snapshot to device for offline travel access
+      await saveOfflineSnapshot({
+        syncedAt,
+        forecastDays: daysToFetch,
+        weather: fetchedWeather,
+        todayLogs: logsForToday,
+        recommendedOutfit: fetchedRecOutfit,
+        upcomingPlan: fetchedUpcoming,
+        allOutfits: fetchedOutfits,
+        allItems: fetchedItems
+      });
     } catch (err: any) {
-      Alert.alert('Data Error', err.message || 'Failed to load today data');
+      // Never kick user back to login when offline; show cached data calmly
+      setIsOffline(true);
+      if (!silentOnOffline && !lastSyncedAt && allOutfits.length === 0) {
+        Alert.alert('Offline Mode', err.message || 'Could not reach server. Showing cached data if available.');
+      }
     } finally {
       setIsLoading(false);
     }
   };
 
-  // Crucial 1-tap wear confirmation
-  const handleConfirmWorn = async () => {
-    if (!todayOutfit) return;
+  const handleSaveForecastDays = async (days: number) => {
+    const clamped = Math.min(30, Math.max(1, Math.floor(days) || 7));
+    setForecastDays(clamped);
+    setCustomDaysInput(String(clamped));
+    setIsDaysModalVisible(false);
+    try {
+      await SecureStore.setItemAsync('trousseau_forecast_days', String(clamped));
+    } catch {
+      // ignore
+    }
+    await loadDashboardData(undefined, undefined, clamped, true);
+  };
 
+  // Smart date rollover: if offline on a later day than last sync, look up today's date in cached upcomingPlan
+  const todayDateStr = new Date().toISOString().split('T')[0];
+  const cachedTodayFromPlan = upcomingPlan.find((d) => d.date === todayDateStr);
+  const logsMatchingToday = todayLogs.filter((l) => l.date === todayDateStr);
+  const effectiveTodayLogs =
+    logsMatchingToday.length > 0
+      ? logsMatchingToday
+      : cachedTodayFromPlan?.plannedLogs?.length
+      ? cachedTodayFromPlan.plannedLogs
+      : [];
+
+  const defaultOutfit =
+    cachedTodayFromPlan?.recommendedOutfit || recommendedOutfit || allOutfits[0] || null;
+  const dailySlots: DailySlot[] =
+    effectiveTodayLogs.length > 0
+      ? effectiveTodayLogs.map((log) => ({
+          key: log.id,
+          log,
+          outfit: allOutfits.find((o) => o.id === log.outfitId) || defaultOutfit
+        }))
+      : defaultOutfit
+      ? [{ key: 'default-slot', log: null, outfit: defaultOutfit }]
+      : [];
+
+  // Remaining future days from today onward (excludes today since today is shown above)
+  const futureDaysPlan = upcomingPlan.filter((d) => d.date > todayDateStr);
+
+  // Confirm wear for a specific daily slot
+  const handleConfirmSlotWorn = async (slot: DailySlot, eventTag?: string) => {
+    if (!slot.outfit) return;
     setIsLoading(true);
     try {
-      let logId = todayLogId;
-      if (!logId) {
-        // Create today's log if not exists
-        const createRes = await apiRequest('/api/wear-logs', {
+      if (!slot.log) {
+        await apiRequest('/api/wear-logs', {
           method: 'POST',
           body: JSON.stringify({
-            outfitId: todayOutfit.id,
-            itemIds: todayOutfit.itemIds,
+            outfitId: slot.outfit.id,
+            itemIds: slot.outfit.itemIds,
             date: new Date().toISOString().split('T')[0],
-            status: 'worn'
+            status: 'worn',
+            eventTag: eventTag?.trim() || undefined
           })
         });
-        logId = createRes.log.id;
-        setTodayLogId(logId);
       } else {
-        await apiRequest(`/api/wear-logs/${logId}/confirm`, {
+        await apiRequest(`/api/wear-logs/${slot.log.id}/confirm`, {
           method: 'POST',
           body: JSON.stringify({
-            status: 'worn'
+            status: 'worn',
+            eventTag: eventTag?.trim() || slot.log.eventTag || undefined
           })
         });
       }
 
-      setIsWornToday(true);
-      Alert.alert('Wear Confirmed!', "Your wear count has been updated and laundry thresholds recalculated.");
+      setConfirmTargetSlot(null);
+      Alert.alert('Wear Confirmed!', 'Your wear count has been updated and laundry thresholds recalculated.');
       await loadDashboardData();
     } catch (err: any) {
       Alert.alert('Error', err.message || 'Failed to confirm wear');
@@ -539,11 +789,13 @@ export default function App() {
     }
   };
 
-  const handleSwapOutfit = async (newOutfit: Outfit) => {
+  // Swap outfit for a specific slot (or primary slot if null)
+  const handleSwapOutfit = async (newOutfit: Outfit, targetLogId?: string | null) => {
     setIsLoading(true);
     try {
-      if (todayLogId) {
-        await apiRequest(`/api/wear-logs/${todayLogId}/confirm`, {
+      const logId = targetLogId ?? todayLogs[0]?.id ?? null;
+      if (logId) {
+        await apiRequest(`/api/wear-logs/${logId}/confirm`, {
           method: 'POST',
           body: JSON.stringify({
             status: 'worn',
@@ -562,9 +814,7 @@ export default function App() {
         });
       }
 
-      setTodayOutfit(newOutfit);
-      setIsWornToday(true);
-      setIsSwapModalVisible(false);
+      setSwapTargetLogId(undefined);
       Alert.alert('Swapped & Confirmed!', `Switched to "${newOutfit.name}". Wear logged successfully.`);
       await loadDashboardData();
     } catch (err: any) {
@@ -572,6 +822,140 @@ export default function App() {
     } finally {
       setIsLoading(false);
     }
+  };
+
+  // Add an additional outfit for another event today
+  const handleAddOutfitForToday = async (outfit: Outfit, eventTag?: string, markWorn = false) => {
+    setIsLoading(true);
+    try {
+      const today = new Date().toISOString().split('T')[0];
+
+      // Preserve the default first outfit as Slot 1 before adding Slot 2
+      if (todayLogs.length === 0 && defaultOutfit) {
+        await apiRequest('/api/wear-logs', {
+          method: 'POST',
+          body: JSON.stringify({
+            outfitId: defaultOutfit.id,
+            itemIds: defaultOutfit.itemIds,
+            date: today,
+            status: 'planned'
+          })
+        });
+      }
+
+      await apiRequest('/api/wear-logs', {
+        method: 'POST',
+        body: JSON.stringify({
+          outfitId: outfit.id,
+          itemIds: outfit.itemIds,
+          date: today,
+          status: markWorn ? 'worn' : 'planned',
+          eventTag: eventTag?.trim() || undefined
+        })
+      });
+
+      setIsAddOutfitModalVisible(false);
+      setAddEventTag('Date Night');
+      setAddMarkWorn(false);
+      setActiveTab('today');
+      await loadDashboardData();
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Failed to add outfit for today');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Remove an extra outfit slot from today
+  const handleRemoveTodaySlot = async (logId: string) => {
+    Alert.alert('Remove Outfit', 'Remove this outfit from today?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: async () => {
+          setIsLoading(true);
+          try {
+            await apiRequest(`/api/wear-logs/${logId}`, { method: 'DELETE' });
+            await loadDashboardData();
+          } catch (err: any) {
+            Alert.alert('Error', err.message || 'Failed to remove outfit');
+          } finally {
+            setIsLoading(false);
+          }
+        }
+      }
+    ]);
+  };
+
+  // Wardrobe & Laundry Actions
+  const handleWashItem = async (itemId: string) => {
+    setIsLoading(true);
+    try {
+      await apiRequest(`/api/items/${itemId}/wash`, { method: 'POST' });
+      setSelectedItem(null);
+      await loadDashboardData();
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Failed to mark item as washed');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleWashAllDirty = async () => {
+    setIsLoading(true);
+    try {
+      const res = await apiRequest('/api/items/wash-all', { method: 'POST' });
+      Alert.alert('Laundry Done!', `Marked ${res.washedCount ?? 'all'} item(s) as clean.`);
+      await loadDashboardData();
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Failed to wash all items');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleDeleteItem = (item: ClothingItem) => {
+    Alert.alert('Delete Item', `Are you sure you want to delete "${item.name}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          setIsLoading(true);
+          try {
+            await apiRequest(`/api/items/${item.id}`, { method: 'DELETE' });
+            setSelectedItem(null);
+            await loadDashboardData();
+          } catch (err: any) {
+            Alert.alert('Error', err.message || 'Failed to delete item');
+          } finally {
+            setIsLoading(false);
+          }
+        }
+      }
+    ]);
+  };
+
+  const handleDeleteOutfit = (outfit: Outfit) => {
+    Alert.alert('Delete Outfit', `Delete "${outfit.name}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          setIsLoading(true);
+          try {
+            await apiRequest(`/api/outfits/${outfit.id}`, { method: 'DELETE' });
+            await loadDashboardData();
+          } catch (err: any) {
+            Alert.alert('Error', err.message || 'Failed to delete outfit');
+          } finally {
+            setIsLoading(false);
+          }
+        }
+      }
+    ]);
   };
 
   // Render Login / Register / Reset screen if not connected
@@ -796,9 +1180,24 @@ export default function App() {
   const cleanBase = serverUrl.replace(/\/+$/, '');
   const isDark = theme === 'dark';
 
+  const dirtyItems = allItems.filter(
+    (item) => item.status === 'needs_wash' || item.wearsSinceWash >= item.maxWearsBeforeWash
+  );
+
+  const filteredWardrobeItems = allItems.filter((item) => {
+    const matchesCategory = wardrobeCategory === 'all' || item.category === wardrobeCategory;
+    const q = wardrobeSearch.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      item.name.toLowerCase().includes(q) ||
+      (item.brand && item.brand.toLowerCase().includes(q)) ||
+      item.category.toLowerCase().includes(q);
+    return matchesCategory && matchesSearch;
+  });
+
   return (
     <SafeAreaView style={[styles.container, isDark && styles.containerDark]}>
-      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
 
       {/* Header */}
       <View style={[styles.header, isDark && styles.headerDark]}>
@@ -829,118 +1228,864 @@ export default function App() {
           {weather && (
             <View style={styles.weatherBadge}>
               <Text style={styles.weatherTemp}>{formatTemp(weather.tempCurrentC, tempUnit)}</Text>
-              <Text style={styles.weatherDesc}>{weather.description}</Text>
+              <Text style={styles.weatherDesc} numberOfLines={1}>{weather.description}</Text>
             </View>
           )}
         </View>
       </View>
 
+      {/* Offline / Travel Mode Banner */}
+      {isOffline && (
+        <View style={[styles.offlineBanner, isDark && styles.offlineBannerDark]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.offlineBannerTitle, isDark && { color: '#fcd34d' }]}>
+              ✈️ Offline Mode — Viewing Cached Outfits
+            </Text>
+            <Text style={[styles.offlineBannerSub, isDark && styles.subtextDark]}>
+              {lastSyncedAt
+                ? `Last synced ${new Date(lastSyncedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+                : 'Showing last synced wardrobe data'}
+            </Text>
+          </View>
+          <TouchableOpacity
+            style={styles.offlineRetryBtn}
+            onPress={() => loadDashboardData(undefined, undefined, forecastDays, false)}
+            disabled={isLoading}
+          >
+            <Text style={styles.offlineRetryText}>{isLoading ? '...' : 'Retry'}</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* Main Tab Content */}
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* Main Outfit Card */}
-        {todayOutfit ? (
-          <View style={[styles.outfitCard, isDark && styles.cardDark]}>
-            <View style={styles.outfitHeader}>
-              <View style={styles.occasionBadge}>
-                <Text style={styles.occasionText}>{todayOutfit.occasion}</Text>
-              </View>
-              {isWornToday && (
-                <View style={styles.wornBadge}>
-                  <Text style={styles.wornBadgeText}>✓ Worn Today</Text>
-                </View>
-              )}
-            </View>
+        {/* ======================== TAB 1: TODAY ======================== */}
+        {activeTab === 'today' && (
+          <View style={{ gap: 16 }}>
+            {dailySlots.length > 0 ? (
+              <>
+                {dailySlots.map((slot, index) => {
+                  const outfit = slot.outfit;
+                  if (!outfit) return null;
+                  const isWorn = slot.log?.status === 'worn';
 
-            <Text style={[styles.outfitName, isDark && styles.textDark]}>{todayOutfit.name}</Text>
+                  return (
+                    <View key={slot.key} style={[styles.outfitCard, isDark && styles.cardDark]}>
+                      <View style={styles.outfitHeader}>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, flex: 1 }}>
+                          {dailySlots.length > 1 && (
+                            <View style={[styles.slotBadge, isDark && styles.slotBadgeDark]}>
+                              <Text style={[styles.slotBadgeText, isDark && styles.textDark]}>
+                                Outfit {index + 1}
+                              </Text>
+                            </View>
+                          )}
+                          <View style={styles.occasionBadge}>
+                            <Text style={styles.occasionText}>{outfit.occasion}</Text>
+                          </View>
+                          {slot.log?.eventTag && (
+                            <View style={styles.eventTagBadge}>
+                              <Text style={styles.eventTagText}>🏷 {slot.log.eventTag}</Text>
+                            </View>
+                          )}
+                          {isWorn && (
+                            <View style={styles.wornBadge}>
+                              <Text style={styles.wornBadgeText}>✓ Worn</Text>
+                            </View>
+                          )}
+                        </View>
 
-            {/* Items Grid */}
-            <View style={styles.itemsGrid}>
-              {todayOutfit.items?.map((item) => (
-                <View key={item.id} style={[styles.itemBox, isDark && styles.itemBoxDark]}>
-                  {item.thumbnailUrl ? (
-                    <Image
-                      source={{ uri: `${cleanBase}${item.thumbnailUrl}` }}
-                      style={styles.itemImage}
-                      resizeMode="contain"
-                    />
-                  ) : (
-                    <View style={styles.itemPlaceholder}>
-                      <Text style={styles.placeholderText}>{item.category}</Text>
+                        {dailySlots.length > 1 && slot.log && (
+                          <TouchableOpacity
+                            onPress={() => handleRemoveTodaySlot(slot.log!.id)}
+                            style={styles.removeSlotBtn}
+                          >
+                            <Text style={styles.removeSlotText}>✕</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+
+                      <Text style={[styles.outfitName, isDark && styles.textDark]}>{outfit.name}</Text>
+
+                      {/* Items Grid */}
+                      <View style={styles.itemsGrid}>
+                        {outfit.items?.map((item) => (
+                          <View key={item.id} style={[styles.itemBox, isDark && styles.itemBoxDark]}>
+                            {item.thumbnailUrl ? (
+                              <Image
+                                source={{ uri: `${cleanBase}${item.thumbnailUrl}` }}
+                                style={styles.itemImage}
+                                resizeMode="contain"
+                              />
+                            ) : (
+                              <View style={[styles.itemPlaceholder, isDark && styles.itemPlaceholderDark]}>
+                                <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>{item.category}</Text>
+                              </View>
+                            )}
+                            <Text style={[styles.itemName, isDark && styles.textDark]} numberOfLines={1}>{item.name}</Text>
+                            <Text style={[styles.itemWears, isDark && styles.subtextDark]}>
+                              {item.wearsSinceWash}/{item.maxWearsBeforeWash} wears
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+
+                      {/* Confirmation & Swap Buttons */}
+                      <View style={styles.actionsRow}>
+                        {!isWorn ? (
+                          <TouchableOpacity
+                            style={styles.confirmButton}
+                            onPress={() => {
+                              setConfirmTargetSlot(slot);
+                              setConfirmEventTag(slot.log?.eventTag || 'Casual');
+                            }}
+                            disabled={isLoading}
+                          >
+                            <Text style={styles.confirmButtonText}>✓ I Wore This</Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <View style={styles.confirmedBox}>
+                            <Text style={styles.confirmedText}>✓ Logged & Wear Count Updated</Text>
+                          </View>
+                        )}
+
+                        <TouchableOpacity
+                          style={[styles.swapButton, isDark && { backgroundColor: '#292524', borderColor: '#3b3533' }]}
+                          onPress={() => setSwapTargetLogId(slot.log?.id ?? null)}
+                        >
+                          <Text style={[styles.swapButtonText, isDark && styles.textDark]}>Swap Outfit</Text>
+                        </TouchableOpacity>
+                      </View>
                     </View>
-                  )}
-                  <Text style={[styles.itemName, isDark && styles.textDark]} numberOfLines={1}>{item.name}</Text>
-                  <Text style={[styles.itemWears, isDark && styles.subtextDark]}>
-                    {item.wearsSinceWash}/{item.maxWearsBeforeWash} wears
+                  );
+                })}
+
+                {/* Multi-Event Trigger Card */}
+                {allOutfits.length > 0 && (
+                  <TouchableOpacity
+                    style={[styles.addEventCard, isDark && styles.addEventCardDark]}
+                    onPress={() => setIsAddOutfitModalVisible(true)}
+                  >
+                    <Text style={[styles.addEventTitle, isDark && styles.textDark]}>
+                      + Add Outfit for Another Event
+                    </Text>
+                    <Text style={[styles.addEventSub, isDark && styles.subtextDark]}>
+                      Need a second outfit today for dinner, gym, or an evening event?
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </>
+            ) : (
+              <View style={[styles.emptyCard, isDark && styles.cardDark]}>
+                <Text style={[styles.emptyTitle, isDark && styles.textDark]}>No Outfit Scheduled</Text>
+                <Text style={[styles.emptyText, isDark && styles.subtextDark]}>
+                  Create outfits on the web app or add clothing items to get started.
+                </Text>
+              </View>
+            )}
+
+            {/* Upcoming Outfits Forecast (Cached for Offline / Travel) */}
+            <View style={{ gap: 10, marginTop: 6 }}>
+              <View style={styles.sectionHeaderRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.upcomingSectionTitle, isDark && styles.textDark]}>
+                    Upcoming Outfits
+                  </Text>
+                  <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                    {futureDaysPlan.length > 0
+                      ? `Next ${futureDaysPlan.length} day${futureDaysPlan.length === 1 ? '' : 's'} cached for offline travel`
+                      : `Synced for ${forecastDays} day${forecastDays === 1 ? '' : 's'} ahead`}
+                    {lastSyncedAt
+                      ? ` • Synced ${new Date(lastSyncedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`
+                      : ''}
                   </Text>
                 </View>
-              ))}
-            </View>
 
-            {/* Crucial 1-Tap Confirmation Buttons */}
-            <View style={styles.actionsRow}>
-              {!isWornToday ? (
                 <TouchableOpacity
-                  style={styles.confirmButton}
-                  onPress={handleConfirmWorn}
-                  disabled={isLoading}
+                  style={[styles.smallBtn, isDark && styles.toggleBtnDark]}
+                  onPress={() => {
+                    setCustomDaysInput(String(forecastDays));
+                    setIsDaysModalVisible(true);
+                  }}
                 >
-                  <Text style={styles.confirmButtonText}>✓ I Wore This Today</Text>
+                  <Text style={[styles.smallBtnText, isDark && styles.textDark]}>
+                    📅 {forecastDays}d ▾
+                  </Text>
                 </TouchableOpacity>
+              </View>
+
+              {futureDaysPlan.length > 0 ? (
+                futureDaysPlan.map((day, idx) => {
+                  const plannedLog = day.plannedLogs?.[0];
+                  const displayOutfit =
+                    (plannedLog?.outfitId && allOutfits.find((o) => o.id === plannedLog.outfitId)) ||
+                    day.recommendedOutfit;
+                  const dayLabel =
+                    idx === 0
+                      ? 'Tomorrow'
+                      : new Date(`${day.date}T12:00:00`).toLocaleDateString(undefined, {
+                          weekday: 'short',
+                          month: 'short',
+                          day: 'numeric'
+                        });
+
+                  return (
+                    <View key={day.date} style={[styles.upcomingCard, isDark && styles.cardDark]}>
+                      <View style={styles.upcomingHeaderRow}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <Text style={[styles.upcomingDateLabel, isDark && styles.textDark]}>{dayLabel}</Text>
+                          <Text style={[styles.upcomingDateSub, isDark && styles.subtextDark]}>{day.date}</Text>
+                        </View>
+                        {plannedLog?.eventTag ? (
+                          <View style={styles.eventTagBadge}>
+                            <Text style={styles.eventTagText}>🏷 {plannedLog.eventTag}</Text>
+                          </View>
+                        ) : displayOutfit ? (
+                          <View style={styles.occasionBadge}>
+                            <Text style={styles.occasionText}>{displayOutfit.occasion}</Text>
+                          </View>
+                        ) : null}
+                      </View>
+
+                      {displayOutfit ? (
+                        <>
+                          <Text style={[styles.upcomingOutfitName, isDark && styles.textDark]}>
+                            {displayOutfit.name}
+                            {day.plannedLogs.length > 1 ? ` (+${day.plannedLogs.length - 1} more)` : ''}
+                          </Text>
+
+                          {displayOutfit.items && displayOutfit.items.length > 0 && (
+                            <ScrollView
+                              horizontal
+                              showsHorizontalScrollIndicator={false}
+                              contentContainerStyle={{ gap: 6, marginTop: 8 }}
+                            >
+                              {displayOutfit.items.map((item) => (
+                                <View key={item.id} style={[styles.upcomingThumbChip, isDark && styles.itemBoxDark]}>
+                                  {item.thumbnailUrl || item.imageUrl ? (
+                                    <Image
+                                      source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
+                                      style={styles.upcomingThumbImg}
+                                      resizeMode="contain"
+                                    />
+                                  ) : null}
+                                  <Text style={[styles.upcomingThumbText, isDark && styles.textDark]} numberOfLines={1}>
+                                    {item.name}
+                                  </Text>
+                                </View>
+                              ))}
+                            </ScrollView>
+                          )}
+                        </>
+                      ) : (
+                        <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                          No outfit suggested yet.
+                        </Text>
+                      )}
+                    </View>
+                  );
+                })
               ) : (
-                <View style={styles.confirmedBox}>
-                  <Text style={styles.confirmedText}>✓ Logged & Wear Count Updated</Text>
+                <View style={[styles.emptyCard, isDark && styles.cardDark, { padding: 18 }]}>
+                  <Text style={[styles.emptyText, isDark && styles.subtextDark]}>
+                    Tap Sync to cache your next {forecastDays} days of outfits for offline travel.
+                  </Text>
                 </View>
               )}
+            </View>
+
+            {/* Utility Controls */}
+            <View style={{ flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', gap: 12, marginTop: 4 }}>
+              <TouchableOpacity style={styles.refreshButton} onPress={() => loadDashboardData()}>
+                <Text style={[styles.refreshText, isDark && styles.subtextDark]}>↻ Sync</Text>
+              </TouchableOpacity>
 
               <TouchableOpacity
-                style={[styles.swapButton, isDark && { backgroundColor: '#292524', borderColor: '#3b3533' }]}
-                onPress={() => setIsSwapModalVisible(true)}
+                style={styles.refreshButton}
+                onPress={() => {
+                  setChangePwError(null);
+                  setCurrentPassword('');
+                  setNewPassword('');
+                  setConfirmNewPassword('');
+                  setIsChangePwVisible(true);
+                }}
               >
-                <Text style={[styles.swapButtonText, isDark && styles.textDark]}>Swap Outfit</Text>
+                <Text style={[styles.refreshText, isDark && styles.subtextDark]}>🔑 Reset Password</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.refreshButton}
+                onPress={() => {
+                  Alert.alert('Disconnect', 'Do you want to disconnect and switch servers?', [
+                    { text: 'Cancel', style: 'cancel' },
+                    { text: 'Disconnect', style: 'destructive', onPress: handleLogout }
+                  ]);
+                }}
+              >
+                <Text style={[styles.refreshText, { color: '#ef4444' }]}>🚪 Change Server</Text>
               </TouchableOpacity>
             </View>
           </View>
-        ) : (
-          <View style={[styles.emptyCard, isDark && styles.cardDark]}>
-            <Text style={[styles.emptyText, isDark && styles.subtextDark]}>No outfit scheduled for today.</Text>
+        )}
+
+        {/* ======================== TAB 2: WARDROBE ======================== */}
+        {activeTab === 'wardrobe' && (
+          <View style={{ gap: 14 }}>
+            <View style={styles.sectionHeaderRow}>
+              <View>
+                <Text style={[styles.sectionTitle, isDark && styles.textDark]}>Wardrobe</Text>
+                <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                  {filteredWardrobeItems.length} of {allItems.length} items
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => loadDashboardData()} style={[styles.smallBtn, isDark && styles.toggleBtnDark]}>
+                <Text style={[styles.smallBtnText, isDark && styles.textDark]}>↻ Sync</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Search Input */}
+            <TextInput
+              style={[styles.searchInput, isDark && styles.searchInputDark]}
+              value={wardrobeSearch}
+              onChangeText={setWardrobeSearch}
+              placeholder="Search items by name, brand, or category..."
+              placeholderTextColor={isDark ? '#78716c' : '#a8a29e'}
+            />
+
+            {/* Category Filter Pills */}
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {WARDROBE_CATEGORIES.map((cat) => {
+                const selected = wardrobeCategory === cat;
+                return (
+                  <TouchableOpacity
+                    key={cat}
+                    onPress={() => setWardrobeCategory(cat)}
+                    style={[
+                      styles.filterPill,
+                      isDark && styles.filterPillDark,
+                      selected && styles.filterPillActive
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.filterPillText,
+                        isDark && styles.subtextDark,
+                        selected && styles.filterPillTextActive
+                      ]}
+                    >
+                      {cat.charAt(0).toUpperCase() + cat.slice(1)}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {filteredWardrobeItems.length === 0 ? (
+              <View style={[styles.emptyCard, isDark && styles.cardDark]}>
+                <Text style={[styles.emptyTitle, isDark && styles.textDark]}>No Items Found</Text>
+                <Text style={[styles.emptyText, isDark && styles.subtextDark]}>
+                  Try clearing your search or category filter.
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.itemsGrid}>
+                {filteredWardrobeItems.map((item) => {
+                  const isDirty = item.status === 'needs_wash' || item.wearsSinceWash >= item.maxWearsBeforeWash;
+                  return (
+                    <TouchableOpacity
+                      key={item.id}
+                      style={[styles.itemBox, isDark && styles.itemBoxDark]}
+                      onPress={() => setSelectedItem(item)}
+                    >
+                      <View style={styles.itemCardTopRow}>
+                        <Text style={styles.itemCategoryTag}>{item.category.toUpperCase()}</Text>
+                        <View style={[styles.statusDot, { backgroundColor: isDirty ? '#ef4444' : '#10b981' }]} />
+                      </View>
+
+                      {item.thumbnailUrl || item.imageUrl ? (
+                        <Image
+                          source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
+                          style={styles.itemImage}
+                          resizeMode="contain"
+                        />
+                      ) : (
+                        <View style={[styles.itemPlaceholder, isDark && styles.itemPlaceholderDark]}>
+                          <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>{item.category}</Text>
+                        </View>
+                      )}
+
+                      <Text style={[styles.itemName, isDark && styles.textDark]} numberOfLines={1}>
+                        {item.name}
+                      </Text>
+                      {item.brand ? (
+                        <Text style={[styles.itemBrand, isDark && styles.subtextDark]} numberOfLines={1}>
+                          {item.brand}
+                        </Text>
+                      ) : null}
+                      <Text style={[styles.itemWears, isDirty ? { color: '#ef4444', fontWeight: '700' } : isDark && styles.subtextDark]}>
+                        {item.wearsSinceWash}/{item.maxWearsBeforeWash} wears {isDirty ? '• Wash' : ''}
+                      </Text>
+                      {item.costPerWear !== undefined && item.costPerWear !== null && (
+                        <Text style={styles.cpwText}>${item.costPerWear.toFixed(2)}/wear</Text>
+                      )}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
           </View>
         )}
 
-        <View style={{ flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', gap: 12, marginTop: 10 }}>
-          <TouchableOpacity
-            style={styles.refreshButton}
-            onPress={() => loadDashboardData()}
-          >
-            <Text style={[styles.refreshText, isDark && styles.subtextDark]}>↻ Sync</Text>
-          </TouchableOpacity>
+        {/* ======================== TAB 3: OUTFITS ======================== */}
+        {activeTab === 'outfits' && (
+          <View style={{ gap: 14 }}>
+            <View style={styles.sectionHeaderRow}>
+              <View>
+                <Text style={[styles.sectionTitle, isDark && styles.textDark]}>Saved Outfits</Text>
+                <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                  {allOutfits.length} outfit{allOutfits.length === 1 ? '' : 's'}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => loadDashboardData()} style={[styles.smallBtn, isDark && styles.toggleBtnDark]}>
+                <Text style={[styles.smallBtnText, isDark && styles.textDark]}>↻ Sync</Text>
+              </TouchableOpacity>
+            </View>
 
-          <TouchableOpacity
-            style={styles.refreshButton}
-            onPress={() => {
-              setChangePwError(null);
-              setCurrentPassword('');
-              setNewPassword('');
-              setConfirmNewPassword('');
-              setIsChangePwVisible(true);
-            }}
-          >
-            <Text style={[styles.refreshText, isDark && styles.subtextDark]}>🔑 Reset Password</Text>
-          </TouchableOpacity>
+            {allOutfits.length === 0 ? (
+              <View style={[styles.emptyCard, isDark && styles.cardDark]}>
+                <Text style={[styles.emptyTitle, isDark && styles.textDark]}>No Outfits Yet</Text>
+                <Text style={[styles.emptyText, isDark && styles.subtextDark]}>
+                  Create outfits in the web app to see and wear them here.
+                </Text>
+              </View>
+            ) : (
+              allOutfits.map((outfit) => {
+                const hasDirtyItem = outfit.items?.some(
+                  (it) => it.status === 'needs_wash' || it.wearsSinceWash >= it.maxWearsBeforeWash
+                );
 
-          <TouchableOpacity
-            style={styles.refreshButton}
-            onPress={() => {
-              Alert.alert('Disconnect', 'Do you want to disconnect and switch servers?', [
-                { text: 'Cancel', style: 'cancel' },
-                { text: 'Disconnect', style: 'destructive', onPress: handleLogout }
-              ]);
-            }}
-          >
-            <Text style={[styles.refreshText, { color: '#ef4444' }]}>🚪 Change Server</Text>
-          </TouchableOpacity>
-        </View>
+                return (
+                  <View key={outfit.id} style={[styles.outfitCard, isDark && styles.cardDark]}>
+                    <View style={styles.outfitHeader}>
+                      <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+                        <View style={styles.occasionBadge}>
+                          <Text style={styles.occasionText}>{outfit.occasion}</Text>
+                        </View>
+                        {hasDirtyItem && (
+                          <View style={styles.dirtyBadge}>
+                            <Text style={styles.dirtyBadgeText}>Laundry Needed</Text>
+                          </View>
+                        )}
+                      </View>
+                      <TouchableOpacity onPress={() => handleDeleteOutfit(outfit)}>
+                        <Text style={{ color: '#ef4444', fontSize: 12, fontWeight: '600' }}>Delete</Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    <Text style={[styles.outfitListName, isDark && styles.textDark]}>{outfit.name}</Text>
+                    <Text style={[styles.sectionSub, isDark && styles.subtextDark, { marginBottom: 12 }]}>
+                      {outfit.items?.length || outfit.itemIds.length} items • Worn {outfit.wearCount ?? 0} time{(outfit.wearCount ?? 0) === 1 ? '' : 's'}
+                    </Text>
+
+                    {/* Thumbnails strip */}
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: 14 }}>
+                      {outfit.items?.map((item) => (
+                        <View key={item.id} style={[styles.miniItemCard, isDark && styles.itemBoxDark]}>
+                          {item.thumbnailUrl || item.imageUrl ? (
+                            <Image
+                              source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
+                              style={styles.miniItemImage}
+                              resizeMode="contain"
+                            />
+                          ) : (
+                            <View style={[styles.miniItemPlaceholder, isDark && styles.itemPlaceholderDark]}>
+                              <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>
+                                {item.category.slice(0, 3)}
+                              </Text>
+                            </View>
+                          )}
+                          <Text style={[styles.miniItemName, isDark && styles.textDark]} numberOfLines={1}>
+                            {item.name}
+                          </Text>
+                        </View>
+                      ))}
+                    </ScrollView>
+
+                    {/* Quick actions */}
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <TouchableOpacity
+                        style={[styles.confirmButton, { flex: 1, paddingVertical: 10 }]}
+                        onPress={() => handleSwapOutfit(outfit, todayLogs[0]?.id ?? null)}
+                      >
+                        <Text style={[styles.confirmButtonText, { fontSize: 13 }]}>Wear Today</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[
+                          styles.swapButton,
+                          { flex: 1, paddingVertical: 10 },
+                          isDark && { backgroundColor: '#292524', borderColor: '#3b3533' }
+                        ]}
+                        onPress={() => handleAddOutfitForToday(outfit, outfit.occasion, false)}
+                      >
+                        <Text style={[styles.swapButtonText, { fontSize: 13 }, isDark && styles.textDark]}>
+                          + Add to Today
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                );
+              })
+            )}
+          </View>
+        )}
+
+        {/* ======================== TAB 4: LAUNDRY BIN ======================== */}
+        {activeTab === 'laundry' && (
+          <View style={{ gap: 14 }}>
+            <View style={styles.sectionHeaderRow}>
+              <View>
+                <Text style={[styles.sectionTitle, isDark && styles.textDark]}>Laundry Bin</Text>
+                <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                  {dirtyItems.length} item{dirtyItems.length === 1 ? '' : 's'} need washing
+                </Text>
+              </View>
+              {dirtyItems.length > 0 && (
+                <TouchableOpacity
+                  style={styles.washAllBtn}
+                  onPress={handleWashAllDirty}
+                  disabled={isLoading}
+                >
+                  <Text style={styles.washAllBtnText}>🧺 Wash All ({dirtyItems.length})</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {dirtyItems.length === 0 ? (
+              <View style={[styles.emptyCard, isDark && styles.cardDark]}>
+                <Text style={{ fontSize: 32, marginBottom: 8 }}>✨</Text>
+                <Text style={[styles.emptyTitle, isDark && styles.textDark]}>Laundry Bin is Empty!</Text>
+                <Text style={[styles.emptyText, isDark && styles.subtextDark]}>
+                  All your clothes are clean and ready to wear.
+                </Text>
+              </View>
+            ) : (
+              dirtyItems.map((item) => (
+                <View key={item.id} style={[styles.laundryRow, isDark && styles.cardDark]}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+                    {item.thumbnailUrl || item.imageUrl ? (
+                      <Image
+                        source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
+                        style={styles.laundryThumb}
+                        resizeMode="contain"
+                      />
+                    ) : (
+                      <View style={[styles.laundryThumbPlaceholder, isDark && styles.itemPlaceholderDark]}>
+                        <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>
+                          {item.category.slice(0, 3)}
+                        </Text>
+                      </View>
+                    )}
+
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.laundryItemName, isDark && styles.textDark]} numberOfLines={1}>
+                        {item.name}
+                      </Text>
+                      <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                        {item.category.toUpperCase()} • {item.wearsSinceWash}/{item.maxWearsBeforeWash} wears
+                      </Text>
+                    </View>
+                  </View>
+
+                  <TouchableOpacity
+                    style={styles.washBtn}
+                    onPress={() => handleWashItem(item.id)}
+                    disabled={isLoading}
+                  >
+                    <Text style={styles.washBtnText}>Mark Clean</Text>
+                  </TouchableOpacity>
+                </View>
+              ))
+            )}
+          </View>
+        )}
       </ScrollView>
 
-      {/* Change Password Modal */}
+      {/* Bottom Tab Navigation Bar */}
+      <View style={[styles.tabBar, isDark && styles.tabBarDark]}>
+        {(
+          [
+            { id: 'today', label: 'Today', icon: '✨' },
+            { id: 'wardrobe', label: 'Wardrobe', icon: '👕' },
+            { id: 'outfits', label: 'Outfits', icon: '🧥' },
+            { id: 'laundry', label: 'Laundry', icon: '🧺', badge: dirtyItems.length }
+          ] as { id: MobileTab; label: string; icon: string; badge?: number }[]
+        ).map((tab) => {
+          const active = activeTab === tab.id;
+          return (
+            <TouchableOpacity
+              key={tab.id}
+              style={styles.tabItem}
+              onPress={() => setActiveTab(tab.id)}
+            >
+              <View style={{ position: 'relative' }}>
+                <Text style={{ fontSize: 18 }}>{tab.icon}</Text>
+                {tab.badge !== undefined && tab.badge > 0 && (
+                  <View style={styles.tabBadge}>
+                    <Text style={styles.tabBadgeText}>{tab.badge > 99 ? '99+' : tab.badge}</Text>
+                  </View>
+                )}
+              </View>
+              <Text
+                style={[
+                  styles.tabLabel,
+                  isDark && styles.subtextDark,
+                  active && styles.tabLabelActive
+                ]}
+              >
+                {tab.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      {/* ======================== MODAL: WARDROBE ITEM DETAIL ======================== */}
+      <Modal
+        visible={selectedItem !== null}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setSelectedItem(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, isDark && styles.cardDark]}>
+            {selectedItem && (
+              <>
+                <View style={[styles.modalHeader, isDark && { borderBottomColor: '#292524' }]}>
+                  <Text style={[styles.modalTitle, isDark && styles.textDark]} numberOfLines={1}>
+                    {selectedItem.name}
+                  </Text>
+                  <TouchableOpacity onPress={() => setSelectedItem(null)}>
+                    <Text style={styles.closeText}>Close</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView style={{ paddingVertical: 14 }}>
+                  <View style={{ alignItems: 'center', marginBottom: 16 }}>
+                    {selectedItem.imageUrl || selectedItem.thumbnailUrl ? (
+                      <Image
+                        source={{ uri: `${cleanBase}${selectedItem.imageUrl || selectedItem.thumbnailUrl}` }}
+                        style={{ width: 160, height: 160, borderRadius: 16 }}
+                        resizeMode="contain"
+                      />
+                    ) : (
+                      <View style={[styles.itemPlaceholder, { width: 120, height: 120 }, isDark && styles.itemPlaceholderDark]}>
+                        <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>{selectedItem.category}</Text>
+                      </View>
+                    )}
+                  </View>
+
+                  <View style={[styles.detailStatsRow, isDark && styles.itemBoxDark]}>
+                    <View style={{ alignItems: 'center', flex: 1 }}>
+                      <Text style={[styles.detailStatLabel, isDark && styles.subtextDark]}>CATEGORY</Text>
+                      <Text style={[styles.detailStatValue, isDark && styles.textDark]}>{selectedItem.category}</Text>
+                    </View>
+                    <View style={{ alignItems: 'center', flex: 1 }}>
+                      <Text style={[styles.detailStatLabel, isDark && styles.subtextDark]}>WEARS</Text>
+                      <Text style={[styles.detailStatValue, isDark && styles.textDark]}>
+                        {selectedItem.wearsSinceWash}/{selectedItem.maxWearsBeforeWash}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: 'center', flex: 1 }}>
+                      <Text style={[styles.detailStatLabel, isDark && styles.subtextDark]}>STATUS</Text>
+                      <Text style={[styles.detailStatValue, { color: selectedItem.status === 'needs_wash' ? '#ef4444' : '#10b981' }]}>
+                        {selectedItem.status === 'needs_wash' ? 'Needs Wash' : 'Clean'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {selectedItem.brand && (
+                    <Text style={[styles.sectionSub, isDark && styles.subtextDark, { marginTop: 10, textAlign: 'center' }]}>
+                      Brand: {selectedItem.brand}
+                    </Text>
+                  )}
+                  {selectedItem.price != null && (
+                    <Text style={[styles.sectionSub, isDark && styles.subtextDark, { marginTop: 4, textAlign: 'center' }]}>
+                      Price: ${selectedItem.price.toFixed(2)}
+                      {selectedItem.costPerWear != null ? ` • CPW: $${selectedItem.costPerWear.toFixed(2)}/wear` : ''}
+                    </Text>
+                  )}
+
+                  <View style={{ gap: 10, marginTop: 18 }}>
+                    {(selectedItem.wearsSinceWash > 0 || selectedItem.status === 'needs_wash') && (
+                      <TouchableOpacity
+                        style={styles.confirmButton}
+                        onPress={() => handleWashItem(selectedItem.id)}
+                        disabled={isLoading}
+                      >
+                        <Text style={styles.confirmButtonText}>🧺 Mark Clean / Washed</Text>
+                      </TouchableOpacity>
+                    )}
+
+                    <TouchableOpacity
+                      style={[styles.swapButton, { borderColor: '#fecaca', backgroundColor: '#fef2f2' }]}
+                      onPress={() => handleDeleteItem(selectedItem)}
+                      disabled={isLoading}
+                    >
+                      <Text style={{ color: '#dc2626', fontWeight: '700', fontSize: 13 }}>Delete Item</Text>
+                    </TouchableOpacity>
+                  </View>
+                </ScrollView>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* ======================== MODAL: CONFIRM WEAR WITH EVENT TAG ======================== */}
+      <Modal
+        visible={confirmTargetSlot !== null}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setConfirmTargetSlot(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, isDark && styles.cardDark]}>
+            <View style={[styles.modalHeader, isDark && { borderBottomColor: '#292524' }]}>
+              <Text style={[styles.modalTitle, isDark && styles.textDark]}>Confirm Today's Look</Text>
+              <TouchableOpacity onPress={() => setConfirmTargetSlot(null)}>
+                <Text style={styles.closeText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ paddingVertical: 14, gap: 12 }}>
+              <Text style={[styles.outfitListName, isDark && styles.textDark]}>
+                {confirmTargetSlot?.outfit?.name}
+              </Text>
+
+              <Text style={[styles.label, isDark && styles.subtextDark]}>Event / Setting</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {EVENT_TAG_PRESETS.map((tag) => {
+                  const active = confirmEventTag === tag;
+                  return (
+                    <TouchableOpacity
+                      key={tag}
+                      onPress={() => setConfirmEventTag(tag)}
+                      style={[
+                        styles.filterPill,
+                        isDark && styles.filterPillDark,
+                        active && styles.filterPillActive
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.filterPillText,
+                          isDark && styles.subtextDark,
+                          active && styles.filterPillTextActive
+                        ]}
+                      >
+                        {tag}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <TouchableOpacity
+                style={styles.confirmButton}
+                onPress={() => confirmTargetSlot && handleConfirmSlotWorn(confirmTargetSlot, confirmEventTag)}
+                disabled={isLoading}
+              >
+                <Text style={styles.confirmButtonText}>✓ Confirm & Log Wear</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ======================== MODAL: ADD ADDITIONAL OUTFIT FOR TODAY ======================== */}
+      <Modal
+        visible={isAddOutfitModalVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setIsAddOutfitModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, isDark && styles.cardDark]}>
+            <View style={[styles.modalHeader, isDark && { borderBottomColor: '#292524' }]}>
+              <Text style={[styles.modalTitle, isDark && styles.textDark]}>Add Another Outfit Today</Text>
+              <TouchableOpacity onPress={() => setIsAddOutfitModalVisible(false)}>
+                <Text style={styles.closeText}>Close</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ paddingTop: 12, gap: 10 }}>
+              <Text style={[styles.label, isDark && styles.subtextDark]}>Event / Setting</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                {EVENT_TAG_PRESETS.map((tag) => {
+                  const active = addEventTag === tag;
+                  return (
+                    <TouchableOpacity
+                      key={tag}
+                      onPress={() => setAddEventTag(tag)}
+                      style={[
+                        styles.filterPill,
+                        isDark && styles.filterPillDark,
+                        active && styles.filterPillActive
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.filterPillText,
+                          isDark && styles.subtextDark,
+                          active && styles.filterPillTextActive
+                        ]}
+                      >
+                        {tag}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+
+              <TextInput
+                style={[styles.searchInput, isDark && styles.searchInputDark]}
+                value={addEventTag}
+                onChangeText={setAddEventTag}
+                placeholder="Custom event name (e.g. Evening Gala)..."
+                placeholderTextColor={isDark ? '#78716c' : '#a8a29e'}
+              />
+
+              <TouchableOpacity
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}
+                onPress={() => setAddMarkWorn((prev) => !prev)}
+              >
+                <Text style={{ fontSize: 16 }}>{addMarkWorn ? '☑️' : '⬜'}</Text>
+                <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                  Mark as already worn now
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={styles.modalList}>
+              {allOutfits.map((outfit) => (
+                <TouchableOpacity
+                  key={outfit.id}
+                  style={[styles.modalOutfitItem, isDark && styles.itemBoxDark]}
+                  onPress={() => handleAddOutfitForToday(outfit, addEventTag, addMarkWorn)}
+                >
+                  <Text style={styles.modalOutfitOccasion}>{outfit.occasion.toUpperCase()}</Text>
+                  <Text style={[styles.modalOutfitName, isDark && styles.textDark]}>{outfit.name}</Text>
+                  <Text style={[styles.modalOutfitSub, isDark && styles.subtextDark]}>
+                    {outfit.items?.length || outfit.itemIds.length} items
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ======================== MODAL: CHANGE PASSWORD ======================== */}
       <Modal
         visible={isChangePwVisible}
         animationType="slide"
@@ -948,9 +2093,9 @@ export default function App() {
         onRequestClose={() => setIsChangePwVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Reset / Change Password</Text>
+          <View style={[styles.modalContent, isDark && styles.cardDark]}>
+            <View style={[styles.modalHeader, isDark && { borderBottomColor: '#292524' }]}>
+              <Text style={[styles.modalTitle, isDark && styles.textDark]}>Reset / Change Password</Text>
               <TouchableOpacity onPress={() => setIsChangePwVisible(false)}>
                 <Text style={styles.closeText}>Close</Text>
               </TouchableOpacity>
@@ -964,34 +2109,37 @@ export default function App() {
               )}
 
               <View style={styles.inputGroup}>
-                <Text style={styles.label}>Current Password</Text>
+                <Text style={[styles.label, isDark && styles.subtextDark]}>Current Password</Text>
                 <TextInput
-                  style={styles.input}
+                  style={[styles.input, isDark && styles.searchInputDark]}
                   value={currentPassword}
                   onChangeText={setCurrentPassword}
                   placeholder="Current password"
+                  placeholderTextColor="#78716c"
                   secureTextEntry
                 />
               </View>
 
               <View style={styles.inputGroup}>
-                <Text style={styles.label}>New Password (min 8 chars)</Text>
+                <Text style={[styles.label, isDark && styles.subtextDark]}>New Password (min 8 chars)</Text>
                 <TextInput
-                  style={styles.input}
+                  style={[styles.input, isDark && styles.searchInputDark]}
                   value={newPassword}
                   onChangeText={setNewPassword}
                   placeholder="New password"
+                  placeholderTextColor="#78716c"
                   secureTextEntry
                 />
               </View>
 
               <View style={styles.inputGroup}>
-                <Text style={styles.label}>Confirm New Password</Text>
+                <Text style={[styles.label, isDark && styles.subtextDark]}>Confirm New Password</Text>
                 <TextInput
-                  style={styles.input}
+                  style={[styles.input, isDark && styles.searchInputDark]}
                   value={confirmNewPassword}
                   onChangeText={setConfirmNewPassword}
                   placeholder="Confirm new password"
+                  placeholderTextColor="#78716c"
                   secureTextEntry
                 />
               </View>
@@ -1012,18 +2160,87 @@ export default function App() {
         </View>
       </Modal>
 
-      {/* Outfit Swapper Modal */}
+      {/* ======================== MODAL: FORECAST SYNC DAYS PICKER ======================== */}
       <Modal
-        visible={isSwapModalVisible}
+        visible={isDaysModalVisible}
         animationType="slide"
         transparent={true}
-        onRequestClose={() => setIsSwapModalVisible(false)}
+        onRequestClose={() => setIsDaysModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Select Today's Outfit</Text>
-              <TouchableOpacity onPress={() => setIsSwapModalVisible(false)}>
+          <View style={[styles.modalContent, isDark && styles.cardDark]}>
+            <View style={[styles.modalHeader, isDark && { borderBottomColor: '#292524' }]}>
+              <Text style={[styles.modalTitle, isDark && styles.textDark]}>Offline Outfit Forecast</Text>
+              <TouchableOpacity onPress={() => setIsDaysModalVisible(false)}>
+                <Text style={styles.closeText}>Close</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ paddingVertical: 14, gap: 14 }}>
+              <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                Choose how many upcoming days of outfits to fetch and cache on your phone whenever you sync (1–30 days). Great for trips without internet!
+              </Text>
+
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {FORECAST_DAY_PRESETS.map((d) => {
+                  const active = forecastDays === d;
+                  return (
+                    <TouchableOpacity
+                      key={d}
+                      onPress={() => handleSaveForecastDays(d)}
+                      style={[
+                        styles.filterPill,
+                        isDark && styles.filterPillDark,
+                        active && styles.filterPillActive
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.filterPillText,
+                          isDark && styles.subtextDark,
+                          active && styles.filterPillTextActive
+                        ]}
+                      >
+                        {d} days
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <TextInput
+                  style={[styles.searchInput, isDark && styles.searchInputDark, { flex: 1 }]}
+                  value={customDaysInput}
+                  onChangeText={setCustomDaysInput}
+                  keyboardType="number-pad"
+                  placeholder="Custom days (1-30)"
+                  placeholderTextColor={isDark ? '#78716c' : '#a8a29e'}
+                />
+                <TouchableOpacity
+                  style={[styles.confirmButton, { paddingHorizontal: 18, paddingVertical: 11 }]}
+                  onPress={() => handleSaveForecastDays(parseInt(customDaysInput, 10) || 7)}
+                >
+                  <Text style={[styles.confirmButtonText, { fontSize: 13 }]}>Save & Sync</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ======================== MODAL: OUTFIT SWAPPER ======================== */}
+      <Modal
+        visible={swapTargetLogId !== undefined}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setSwapTargetLogId(undefined)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, isDark && styles.cardDark]}>
+            <View style={[styles.modalHeader, isDark && { borderBottomColor: '#292524' }]}>
+              <Text style={[styles.modalTitle, isDark && styles.textDark]}>Select Outfit</Text>
+              <TouchableOpacity onPress={() => setSwapTargetLogId(undefined)}>
                 <Text style={styles.closeText}>Close</Text>
               </TouchableOpacity>
             </View>
@@ -1032,12 +2249,14 @@ export default function App() {
               {allOutfits.map((outfit) => (
                 <TouchableOpacity
                   key={outfit.id}
-                  style={styles.modalOutfitItem}
-                  onPress={() => handleSwapOutfit(outfit)}
+                  style={[styles.modalOutfitItem, isDark && styles.itemBoxDark]}
+                  onPress={() => handleSwapOutfit(outfit, swapTargetLogId)}
                 >
                   <Text style={styles.modalOutfitOccasion}>{outfit.occasion.toUpperCase()}</Text>
-                  <Text style={styles.modalOutfitName}>{outfit.name}</Text>
-                  <Text style={styles.modalOutfitSub}>{outfit.items?.length || 0} items</Text>
+                  <Text style={[styles.modalOutfitName, isDark && styles.textDark]}>{outfit.name}</Text>
+                  <Text style={[styles.modalOutfitSub, isDark && styles.subtextDark]}>
+                    {outfit.items?.length || outfit.itemIds.length} items
+                  </Text>
                 </TouchableOpacity>
               ))}
             </ScrollView>
@@ -1113,8 +2332,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
     backgroundColor: '#fff',
     borderBottomWidth: 1,
     borderBottomColor: '#e7e5e4'
@@ -1132,15 +2351,16 @@ const styles = StyleSheet.create({
   },
   weatherBadge: {
     backgroundColor: '#fef3c7',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 16,
     alignItems: 'flex-end',
     borderWidth: 1,
-    borderColor: '#fde68a'
+    borderColor: '#fde68a',
+    maxWidth: 120
   },
   weatherTemp: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: 'bold',
     color: '#92400e'
   },
@@ -1149,7 +2369,8 @@ const styles = StyleSheet.create({
     color: '#b45309'
   },
   scrollContent: {
-    padding: 16
+    padding: 16,
+    paddingBottom: 28
   },
   outfitCard: {
     backgroundColor: '#fff',
@@ -1168,6 +2389,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 8
   },
+  slotBadge: {
+    backgroundColor: '#f5f5f4',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#e7e5e4'
+  },
+  slotBadgeDark: {
+    backgroundColor: '#292524',
+    borderColor: '#3b3533'
+  },
+  slotBadgeText: {
+    fontSize: 10,
+    fontWeight: 'bold',
+    color: '#44403c',
+    textTransform: 'uppercase'
+  },
   occasionBadge: {
     backgroundColor: '#fef3c7',
     paddingHorizontal: 10,
@@ -1179,6 +2418,19 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     color: '#92400e',
     textTransform: 'uppercase'
+  },
+  eventTagBadge: {
+    backgroundColor: '#eff6ff',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#bfdbfe'
+  },
+  eventTagText: {
+    fontSize: 11,
+    fontWeight: 'bold',
+    color: '#1d4ed8'
   },
   wornBadge: {
     backgroundColor: '#ecfdf5',
@@ -1193,6 +2445,29 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     color: '#047857'
   },
+  dirtyBadge: {
+    backgroundColor: '#fef2f2',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#fecaca'
+  },
+  dirtyBadgeText: {
+    fontSize: 10,
+    fontWeight: 'bold',
+    color: '#dc2626'
+  },
+  removeSlotBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8
+  },
+  removeSlotText: {
+    fontSize: 14,
+    color: '#ef4444',
+    fontWeight: 'bold'
+  },
   outfitName: {
     fontSize: 22,
     fontWeight: 'bold',
@@ -1200,11 +2475,18 @@ const styles = StyleSheet.create({
     color: '#1c1917',
     marginBottom: 16
   },
+  outfitListName: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    fontFamily: 'serif',
+    color: '#1c1917',
+    marginBottom: 2
+  },
   itemsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 10,
-    marginBottom: 20
+    marginBottom: 16
   },
   itemBox: {
     width: '48%',
@@ -1214,6 +2496,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 1,
     borderColor: '#e7e5e4'
+  },
+  itemCardTopRow: {
+    width: '100%',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6
+  },
+  itemCategoryTag: {
+    fontSize: 9,
+    fontWeight: 'bold',
+    color: '#78716c'
+  },
+  statusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4
   },
   itemImage: {
     width: 80,
@@ -1229,6 +2528,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 6
   },
+  itemPlaceholderDark: {
+    backgroundColor: '#3b3533'
+  },
   placeholderText: {
     fontSize: 10,
     color: '#78716c',
@@ -1240,9 +2542,20 @@ const styles = StyleSheet.create({
     color: '#1c1917',
     textAlign: 'center'
   },
+  itemBrand: {
+    fontSize: 11,
+    color: '#78716c',
+    textAlign: 'center'
+  },
   itemWears: {
     fontSize: 11,
     color: '#78716c',
+    marginTop: 2
+  },
+  cpwText: {
+    fontSize: 10,
+    color: '#b45309',
+    fontWeight: '600',
     marginTop: 2
   },
   actionsRow: {
@@ -1289,23 +2602,271 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600'
   },
+  addEventCard: {
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#d6d3d1',
+    alignItems: 'center'
+  },
+  addEventCardDark: {
+    backgroundColor: '#1c1917',
+    borderColor: '#44403c'
+  },
+  addEventTitle: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#1c1917'
+  },
+  addEventSub: {
+    fontSize: 11,
+    color: '#78716c',
+    marginTop: 3,
+    textAlign: 'center'
+  },
   emptyCard: {
     padding: 30,
     alignItems: 'center',
     backgroundColor: '#fff',
-    borderRadius: 20
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#e7e5e4'
+  },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    fontFamily: 'serif',
+    color: '#1c1917',
+    marginBottom: 4
   },
   emptyText: {
-    color: '#78716c'
+    color: '#78716c',
+    fontSize: 13,
+    textAlign: 'center'
   },
   refreshButton: {
-    padding: 16,
+    padding: 10,
     alignItems: 'center'
   },
   refreshText: {
     color: '#78716c',
     fontSize: 12,
     fontWeight: '500'
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center'
+  },
+  sectionTitle: {
+    fontSize: 22,
+    fontWeight: 'bold',
+    fontFamily: 'serif',
+    color: '#1c1917'
+  },
+  sectionSub: {
+    fontSize: 12,
+    color: '#78716c'
+  },
+  smallBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: '#f5f5f4',
+    borderWidth: 1,
+    borderColor: '#e7e5e4'
+  },
+  smallBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#44403c'
+  },
+  searchInput: {
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#e7e5e4',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 13,
+    color: '#1c1917'
+  },
+  searchInputDark: {
+    backgroundColor: '#1c1917',
+    borderColor: '#292524',
+    color: '#fafaf9'
+  },
+  filterPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#e7e5e4'
+  },
+  filterPillDark: {
+    backgroundColor: '#1c1917',
+    borderColor: '#292524'
+  },
+  filterPillActive: {
+    backgroundColor: '#d97706',
+    borderColor: '#d97706'
+  },
+  filterPillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#57534e'
+  },
+  filterPillTextActive: {
+    color: '#fff'
+  },
+  miniItemCard: {
+    width: 72,
+    backgroundColor: '#f5f5f4',
+    borderRadius: 12,
+    padding: 6,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#e7e5e4'
+  },
+  miniItemImage: {
+    width: 48,
+    height: 48,
+    marginBottom: 4
+  },
+  miniItemPlaceholder: {
+    width: 48,
+    height: 48,
+    borderRadius: 8,
+    backgroundColor: '#e7e5e4',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4
+  },
+  miniItemName: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#1c1917',
+    textAlign: 'center'
+  },
+  washAllBtn: {
+    backgroundColor: '#059669',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 12
+  },
+  washAllBtnText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: 'bold'
+  },
+  laundryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#fff',
+    borderRadius: 18,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#e7e5e4',
+    gap: 10
+  },
+  laundryThumb: {
+    width: 48,
+    height: 48,
+    borderRadius: 10
+  },
+  laundryThumbPlaceholder: {
+    width: 48,
+    height: 48,
+    borderRadius: 10,
+    backgroundColor: '#e7e5e4',
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  laundryItemName: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#1c1917'
+  },
+  washBtn: {
+    backgroundColor: '#fef3c7',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#fde68a'
+  },
+  washBtnText: {
+    fontSize: 12,
+    fontWeight: 'bold',
+    color: '#92400e'
+  },
+  detailStatsRow: {
+    flexDirection: 'row',
+    backgroundColor: '#f5f5f4',
+    borderRadius: 16,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#e7e5e4'
+  },
+  detailStatLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#78716c'
+  },
+  detailStatValue: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#1c1917',
+    marginTop: 2,
+    textTransform: 'capitalize'
+  },
+  tabBar: {
+    flexDirection: 'row',
+    backgroundColor: '#fff',
+    borderTopWidth: 1,
+    borderTopColor: '#e7e5e4',
+    paddingVertical: 8,
+    paddingHorizontal: 6
+  },
+  tabBarDark: {
+    backgroundColor: '#1c1917',
+    borderTopColor: '#292524'
+  },
+  tabItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2
+  },
+  tabLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#78716c'
+  },
+  tabLabelActive: {
+    color: '#d97706',
+    fontWeight: 'bold'
+  },
+  tabBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -10,
+    backgroundColor: '#ef4444',
+    borderRadius: 10,
+    minWidth: 16,
+    height: 16,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  tabBadgeText: {
+    color: '#fff',
+    fontSize: 9,
+    fontWeight: 'bold'
   },
   modalOverlay: {
     flex: 1,
@@ -1317,7 +2878,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
     padding: 20,
-    maxHeight: '75%'
+    maxHeight: '80%'
   },
   modalHeader: {
     flexDirection: 'row',
@@ -1331,7 +2892,9 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: 'bold',
     fontFamily: 'serif',
-    color: '#1c1917'
+    color: '#1c1917',
+    flex: 1,
+    marginRight: 10
   },
   closeText: {
     color: '#78716c',
@@ -1458,5 +3021,98 @@ const styles = StyleSheet.create({
     color: '#065f46',
     fontSize: 12,
     lineHeight: 17
+  },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#fffbeb',
+    borderBottomWidth: 1,
+    borderBottomColor: '#fde68a',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    gap: 10
+  },
+  offlineBannerDark: {
+    backgroundColor: '#292012',
+    borderBottomColor: '#78350f'
+  },
+  offlineBannerTitle: {
+    fontSize: 12,
+    fontWeight: 'bold',
+    color: '#92400e'
+  },
+  offlineBannerSub: {
+    fontSize: 11,
+    color: '#b45309',
+    marginTop: 1
+  },
+  offlineRetryBtn: {
+    backgroundColor: '#d97706',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10
+  },
+  offlineRetryText: {
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: 'bold'
+  },
+  upcomingSectionTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    fontFamily: 'serif',
+    color: '#1c1917'
+  },
+  upcomingCard: {
+    backgroundColor: '#fff',
+    borderRadius: 18,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#e7e5e4'
+  },
+  upcomingHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6
+  },
+  upcomingDateLabel: {
+    fontSize: 13,
+    fontWeight: 'bold',
+    color: '#1c1917'
+  },
+  upcomingDateSub: {
+    fontSize: 11,
+    color: '#78716c'
+  },
+  upcomingOutfitName: {
+    fontSize: 15,
+    fontWeight: '700',
+    fontFamily: 'serif',
+    color: '#1c1917'
+  },
+  upcomingThumbChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#f5f5f4',
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: '#e7e5e4',
+    gap: 6,
+    maxWidth: 130
+  },
+  upcomingThumbImg: {
+    width: 22,
+    height: 22,
+    borderRadius: 4
+  },
+  upcomingThumbText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#44403c',
+    flexShrink: 1
   }
 });

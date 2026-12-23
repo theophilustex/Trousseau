@@ -390,6 +390,15 @@ export const OutfitRecommendationSchema = z.object({
 });
 export type OutfitRecommendation = z.infer<typeof OutfitRecommendationSchema>;
 
+export const UpcomingDayPlanSchema = z.object({
+  date: z.string(), // YYYY-MM-DD
+  dayOffset: z.number().int().nonnegative(),
+  plannedLogs: z.array(WearLogSchema),
+  recommendedOutfit: OutfitSchema.nullable(),
+  recommendationReason: z.string().optional()
+});
+export type UpcomingDayPlan = z.infer<typeof UpcomingDayPlanSchema>;
+
 // ==========================================
 // 8. Trips & Packing Schemas
 // ==========================================

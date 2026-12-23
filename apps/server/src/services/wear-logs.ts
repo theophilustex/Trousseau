@@ -1,4 +1,4 @@
-import { eq, and, desc } from 'drizzle-orm';
+import { eq, and, desc, asc } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { db } from '../db/index.js';
 import { wearLogs, outfits, clothingItems } from '../db/schema.js';
@@ -62,31 +62,32 @@ export class WearLogService {
     return this.formatRow(row, outfitName);
   }
 
-  static async getByDate(userId: string, date: string): Promise<WearLog | null> {
-    const row = db.select()
+  static async getAllByDate(userId: string, date: string): Promise<WearLog[]> {
+    const rows = db.select()
       .from(wearLogs)
       .where(and(eq(wearLogs.userId, userId), eq(wearLogs.date, date)))
-      .get();
+      .orderBy(asc(wearLogs.createdAt))
+      .all();
 
-    if (!row) return null;
-    let outfitName: string | undefined;
-    if (row.outfitId) {
-      const outfit = await OutfitService.getById(userId, row.outfitId);
-      outfitName = outfit?.name;
-    }
-    return this.formatRow(row, outfitName);
+    return Promise.all(rows.map(async r => {
+      let outfitName: string | undefined;
+      if (r.outfitId) {
+        const outfit = await OutfitService.getById(userId, r.outfitId);
+        outfitName = outfit?.name;
+      }
+      return this.formatRow(r, outfitName);
+    }));
+  }
+
+  static async getByDate(userId: string, date: string): Promise<WearLog | null> {
+    const logs = await this.getAllByDate(userId, date);
+    return logs[0] ?? null;
   }
 
   /**
-   * Plan or log an outfit for a given date (defaults to today)
+   * Plan or log an outfit for a given date (supports multiple outfits/events per day)
    */
   static async create(userId: string, input: CreateWearLogInput): Promise<WearLog> {
-    const existing = await this.getByDate(userId, input.date);
-    if (existing) {
-      // Update existing plan for this date
-      return this.update(userId, existing.id, input);
-    }
-
     const id = nanoid();
     const now = new Date().toISOString();
 
@@ -113,6 +114,17 @@ export class WearLogService {
     }
 
     return (await this.getById(userId, id))!;
+  }
+
+  static async delete(userId: string, id: string): Promise<boolean> {
+    const existing = await this.getById(userId, id);
+    if (!existing) return false;
+
+    db.delete(wearLogs)
+      .where(and(eq(wearLogs.id, id), eq(wearLogs.userId, userId)))
+      .run();
+
+    return true;
   }
 
   static async update(userId: string, id: string, input: Partial<CreateWearLogInput>): Promise<WearLog> {

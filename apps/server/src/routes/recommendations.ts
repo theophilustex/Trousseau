@@ -13,4 +13,16 @@ export async function recommendationRoutes(fastify: FastifyInstance) {
     });
     return reply.send({ recommendations });
   });
+
+  // Multi-day upcoming outfit plan for travel / offline caching
+  fastify.get('/upcoming', async (request: any, reply: FastifyReply) => {
+    const rawDays = Number((request.query as any)?.days);
+    const days = Number.isFinite(rawDays) && rawDays > 0 ? Math.min(30, Math.max(1, Math.floor(rawDays))) : 7;
+    const plan = await RecommendationService.getUpcomingPlan(request.user.id, days);
+    return reply.send({
+      days,
+      generatedAt: new Date().toISOString(),
+      plan
+    });
+  });
 }
