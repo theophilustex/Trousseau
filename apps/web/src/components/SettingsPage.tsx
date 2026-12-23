@@ -242,6 +242,43 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* How Trousseau Works Quick Guide */}
+      <div className="bg-white dark:bg-stone-900 rounded-3xl border border-stone-200 dark:border-stone-800 shadow-sm overflow-hidden">
+        <div className="px-6 py-4 bg-stone-50/70 dark:bg-stone-950/40 border-b border-stone-100 dark:border-stone-800">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+            How Trousseau Works
+          </h2>
+        </div>
+        <div className="p-6 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="p-3.5 rounded-2xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/80 dark:border-stone-700 space-y-1">
+              <div className="font-bold text-stone-900 dark:text-stone-100">1. Add Clothes to Wardrobe</div>
+              <p className="text-stone-500 dark:text-stone-400 leading-relaxed">
+                Catalog items with a photo, name, and category. Optional prices unlock automatic Cost-Per-Wear tracking.
+              </p>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/80 dark:border-stone-700 space-y-1">
+              <div className="font-bold text-stone-900 dark:text-stone-100">2. Build Outfits</div>
+              <p className="text-stone-500 dark:text-stone-400 leading-relaxed">
+                Combine pieces into outfits by occasion so Trousseau can rank them daily by weather and variety.
+              </p>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/80 dark:border-stone-700 space-y-1">
+              <div className="font-bold text-stone-900 dark:text-stone-100">3. Confirm Daily Wear</div>
+              <p className="text-stone-500 dark:text-stone-400 leading-relaxed">
+                Tap "I'm Wearing This" (and add extra outfits on multi-event days). Event tags prevent repeats for 14 days.
+              </p>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/80 dark:border-stone-700 space-y-1">
+              <div className="font-bold text-stone-900 dark:text-stone-100">4. Automatic Laundry & Travel</div>
+              <p className="text-stone-500 dark:text-stone-400 leading-relaxed">
+                Items move to Laundry Bin automatically when they hit their wear limit, and mobile caches upcoming days for offline travel.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   );
 };

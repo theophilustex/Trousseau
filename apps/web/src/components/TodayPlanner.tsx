@@ -20,6 +20,7 @@ import type {
   WeatherForecast,
   WearLog,
   Outfit,
+  ClothingItem,
   TemperatureUnit
 } from '@trousseau/shared';
 import { formatTemp, celsiusToFahrenheit, formatCategoryLabel } from '@trousseau/shared';
@@ -33,6 +34,8 @@ interface TodayPlannerProps {
   todayLogs: WearLog[];
   recommendations: OutfitRecommendation[];
   allOutfits: Outfit[];
+  allItems: ClothingItem[];
+  hasSampleItems?: boolean;
   tempUnit: TemperatureUnit;
   onConfirmTodayWear: (
     status: 'worn' | 'skipped',
@@ -43,6 +46,8 @@ interface TodayPlannerProps {
   ) => Promise<void>;
   onPlanOutfit: (outfitId: string, eventTag?: string, status?: 'planned' | 'worn') => Promise<void>;
   onRemoveTodayOutfit: (logId: string) => Promise<void>;
+  onSeedSampleWardrobe?: () => Promise<void>;
+  onClearSampleWardrobe?: () => Promise<void>;
   onGoToOutfitBuilder: () => void;
   onGoToWardrobe: () => void;
   onGoToLaundry?: () => void;
@@ -60,15 +65,20 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
   todayLogs,
   recommendations,
   allOutfits,
+  allItems,
+  hasSampleItems = false,
   tempUnit,
   onConfirmTodayWear,
   onPlanOutfit,
   onRemoveTodayOutfit,
+  onSeedSampleWardrobe,
+  onClearSampleWardrobe,
   onGoToOutfitBuilder,
   onGoToWardrobe,
   onGoToLaundry
 }) => {
   const [isConfirming, setIsConfirming] = useState(false);
+  const [isSampleLoading, setIsSampleLoading] = useState(false);
   const [swapTargetLogId, setSwapTargetLogId] = useState<string | null | undefined>(undefined);
   const [confirmTargetSlot, setConfirmTargetSlot] = useState<DailyOutfitSlot | null>(null);
   const [showAddOutfitModal, setShowAddOutfitModal] = useState(false);
@@ -184,8 +194,51 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
     return reason;
   };
 
+  const handleSeedSample = async () => {
+    if (!onSeedSampleWardrobe) return;
+    setIsSampleLoading(true);
+    try {
+      await onSeedSampleWardrobe();
+    } finally {
+      setIsSampleLoading(false);
+    }
+  };
+
+  const handleClearSample = async () => {
+    if (!onClearSampleWardrobe) return;
+    setIsSampleLoading(true);
+    try {
+      await onClearSampleWardrobe();
+    } finally {
+      setIsSampleLoading(false);
+    }
+  };
+
+  const hasLoggedWear = todayLogs.some((l) => l.status === 'worn') || allOutfits.some((o) => o.wearCount > 0);
+  const showGettingStarted = allItems.length < 3 || allOutfits.length === 0;
+
   return (
     <div className="max-w-5xl mx-auto px-4 py-8 space-y-8">
+      {/* Sample Wardrobe Active Banner */}
+      {hasSampleItems && onClearSampleWardrobe && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 rounded-2xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center space-x-2.5 text-xs sm:text-sm text-amber-900 dark:text-amber-200">
+            <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0" />
+            <span>
+              <strong>Sample Wardrobe active</strong> — explore recommendations, Morning Briefing, CPW Economics, and Laundry Bin, then clear sample data whenever you're ready.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleClearSample}
+            disabled={isSampleLoading}
+            className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-xl transition-colors self-start sm:self-auto whitespace-nowrap disabled:opacity-50"
+          >
+            {isSampleLoading ? 'Clearing...' : 'Clear Sample Data'}
+          </button>
+        </div>
+      )}
+
       {/* 1. Daily Header & Weather Banner */}
       <div className="bg-gradient-to-r from-stone-900 via-stone-800 to-stone-900 dark:from-stone-950 dark:via-stone-900 dark:to-stone-950 rounded-3xl p-6 md:p-8 text-white shadow-xl relative overflow-hidden border border-stone-800">
         <div className="absolute top-0 right-0 -mr-16 -mt-16 w-64 h-64 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
@@ -440,28 +493,111 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
           </div>
         </div>
       ) : (
-        <div className="bg-white dark:bg-stone-900 rounded-3xl p-10 border border-stone-200 dark:border-stone-800 text-center space-y-4">
-          <div className="w-16 h-16 bg-amber-50 dark:bg-amber-950/60 rounded-2xl flex items-center justify-center text-amber-600 dark:text-amber-400 mx-auto">
-            <Sparkles className="w-8 h-8" />
+        <div className="bg-white dark:bg-stone-900 rounded-3xl p-8 md:p-10 border border-stone-200 dark:border-stone-800 space-y-6 shadow-sm">
+          <div className="text-center space-y-2 max-w-lg mx-auto">
+            <div className="w-14 h-14 bg-amber-50 dark:bg-amber-950/60 rounded-2xl flex items-center justify-center text-amber-600 dark:text-amber-400 mx-auto">
+              <Sparkles className="w-7 h-7" />
+            </div>
+            <h3 className="text-2xl font-bold font-serif text-stone-900 dark:text-stone-100">
+              Welcome to Trousseau
+            </h3>
+            <p className="text-stone-500 dark:text-stone-400 text-sm">
+              Follow these 3 quick steps to unlock weather-aware daily outfits, automatic laundry tracking, and cost-per-wear insights—or load a sample closet to try everything right now.
+            </p>
           </div>
-          <h3 className="text-xl font-bold font-serif text-stone-900 dark:text-stone-100">No Outfits Created Yet</h3>
-          <p className="text-stone-500 dark:text-stone-400 text-sm max-w-md mx-auto">
-            Add items to your wardrobe catalog and combine them into outfits to unlock automated weather-adaptive recommendations.
-          </p>
-          <div className="flex justify-center space-x-3 pt-2">
-            <button
-              onClick={onGoToWardrobe}
-              className="px-5 py-2.5 bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 rounded-xl font-medium text-sm transition-colors"
-            >
-              Add Clothes
-            </button>
-            <button
-              onClick={onGoToOutfitBuilder}
-              className="px-5 py-2.5 bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white text-white dark:text-stone-950 rounded-xl font-medium text-sm transition-colors"
-            >
-              Build an Outfit
-            </button>
-          </div>
+
+          {/* 3-Step Getting Started Checklist */}
+          {showGettingStarted && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+              <div className={`p-4 rounded-2xl border ${
+                allItems.length >= 3
+                  ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-stone-50 dark:bg-stone-800/60 border-stone-200 dark:border-stone-700'
+              } flex flex-col justify-between space-y-3`}>
+                <div>
+                  <div className="flex items-center justify-between text-xs font-bold mb-1">
+                    <span className="text-amber-700 dark:text-amber-400 uppercase tracking-wider">Step 1</span>
+                    <span className="font-mono text-stone-500 dark:text-stone-400">{Math.min(allItems.length, 3)} / 3</span>
+                  </div>
+                  <h4 className="font-bold text-stone-900 dark:text-stone-100 text-sm">Add 3+ Clothes</h4>
+                  <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
+                    Add a top, bottom, and shoes in Wardrobe. Photos and prices are optional.
+                  </p>
+                </div>
+                <button
+                  onClick={onGoToWardrobe}
+                  className="w-full py-2 bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white text-white dark:text-stone-950 rounded-xl text-xs font-semibold transition-colors"
+                >
+                  {allItems.length >= 3 ? '✓ Added — View Wardrobe' : 'Add Clothes'}
+                </button>
+              </div>
+
+              <div className={`p-4 rounded-2xl border ${
+                allOutfits.length >= 1
+                  ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-stone-50 dark:bg-stone-800/60 border-stone-200 dark:border-stone-700'
+              } flex flex-col justify-between space-y-3`}>
+                <div>
+                  <div className="flex items-center justify-between text-xs font-bold mb-1">
+                    <span className="text-amber-700 dark:text-amber-400 uppercase tracking-wider">Step 2</span>
+                    <span className="font-mono text-stone-500 dark:text-stone-400">{Math.min(allOutfits.length, 1)} / 1</span>
+                  </div>
+                  <h4 className="font-bold text-stone-900 dark:text-stone-100 text-sm">Build Your First Outfit</h4>
+                  <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
+                    Combine your items into an outfit so Trousseau can recommend it daily.
+                  </p>
+                </div>
+                <button
+                  onClick={onGoToOutfitBuilder}
+                  className="w-full py-2 bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 border border-stone-200 dark:border-stone-700 rounded-xl text-xs font-semibold transition-colors"
+                >
+                  {allOutfits.length >= 1 ? '✓ Built — View Outfits' : 'Build an Outfit'}
+                </button>
+              </div>
+
+              <div className={`p-4 rounded-2xl border ${
+                hasLoggedWear
+                  ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-stone-50 dark:bg-stone-800/60 border-stone-200 dark:border-stone-700'
+              } flex flex-col justify-between space-y-3`}>
+                <div>
+                  <div className="flex items-center justify-between text-xs font-bold mb-1">
+                    <span className="text-amber-700 dark:text-amber-400 uppercase tracking-wider">Step 3</span>
+                    <span className="font-mono text-stone-500 dark:text-stone-400">{hasLoggedWear ? '1 / 1' : '0 / 1'}</span>
+                  </div>
+                  <h4 className="font-bold text-stone-900 dark:text-stone-100 text-sm">Log Your First Wear</h4>
+                  <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
+                    Tap "I'm Wearing This" to auto-track wear counts, laundry alerts, and CPW.
+                  </p>
+                </div>
+                <div className="w-full py-2 text-center bg-stone-100/70 dark:bg-stone-900/50 text-stone-500 dark:text-stone-400 rounded-xl text-xs font-medium">
+                  Unlocks after Step 2
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 1-Click Sample Wardrobe CTA */}
+          {onSeedSampleWardrobe && !hasSampleItems && (
+            <div className="pt-4 border-t border-stone-100 dark:border-stone-800 flex flex-col sm:flex-row items-center justify-between gap-3 bg-amber-50/60 dark:bg-amber-950/20 p-4 rounded-2xl border border-amber-200/70 dark:border-amber-900/50">
+              <div className="text-center sm:text-left">
+                <p className="text-sm font-bold text-amber-950 dark:text-amber-200">
+                  Want to see Trousseau in action first?
+                </p>
+                <p className="text-xs text-amber-800 dark:text-amber-300">
+                  Load 9 sample garments and 4 pre-built outfits—you can clear them in one click anytime.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSeedSample}
+                disabled={isSampleLoading}
+                className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                {isSampleLoading ? 'Loading Sample...' : '✨ Load Sample Wardrobe'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -717,6 +853,9 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
                   </button>
                 ))}
               </div>
+              <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                Tagging "{eventTag}" ensures Trousseau won't suggest this same outfit for {eventTag} again for 14 days.
+              </p>
             </div>
 
             {/* OOTD Mirror Selfie */}

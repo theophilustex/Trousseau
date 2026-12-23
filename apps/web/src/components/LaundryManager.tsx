@@ -116,8 +116,8 @@ export const LaundryManager: React.FC<LaundryManagerProps> = ({
             <CheckCircle2 className="w-8 h-8" />
           </div>
           <h3 className="font-bold text-lg font-serif text-stone-900 dark:text-stone-100">Your Laundry is All Clean!</h3>
-          <p className="text-stone-500 dark:text-stone-400 text-sm max-w-sm mx-auto">
-            Every cataloged item in your wardrobe is washed, clean, and ready for rotation.
+          <p className="text-stone-500 dark:text-stone-400 text-sm max-w-md mx-auto">
+            Every cataloged item in your wardrobe is clean and ready for rotation. Garments automatically appear here once they reach their wear limit (for example, 2 wears for tops or 4 wears for bottoms).
           </p>
         </div>
       )}

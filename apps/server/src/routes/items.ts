@@ -2,6 +2,7 @@ import { FastifyInstance, FastifyReply } from 'fastify';
 import { CreateClothingItemSchema, UpdateClothingItemSchema } from '@trousseau/shared';
 import { ClothingItemService } from '../services/items.js';
 import { MediaService } from '../services/media.js';
+import { SampleWardrobeService } from '../services/sample.js';
 
 export async function itemRoutes(fastify: FastifyInstance) {
   // All clothing routes require authentication
@@ -25,6 +26,17 @@ export async function itemRoutes(fastify: FastifyInstance) {
   fastify.get('/economics', async (request: any, reply: FastifyReply) => {
     const economics = await ClothingItemService.getWardrobeEconomics(request.user.id);
     return reply.send({ economics });
+  });
+
+  // Seed / Clear Sample Wardrobe for new-user exploration
+  fastify.post('/sample', async (request: any, reply: FastifyReply) => {
+    const result = await SampleWardrobeService.seed(request.user.id);
+    return reply.status(201).send(result);
+  });
+
+  fastify.delete('/sample', async (request: any, reply: FastifyReply) => {
+    const result = await SampleWardrobeService.clear(request.user.id);
+    return reply.send(result);
   });
 
   // Get single item

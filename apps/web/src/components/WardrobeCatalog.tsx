@@ -16,7 +16,8 @@ import {
   Award,
   PieChart,
   Pencil,
-  ZoomIn
+  ZoomIn,
+  ChevronDown
 } from 'lucide-react';
 import {
   type ClothingItem,
@@ -55,6 +56,7 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<ClothingItem | null>(null);
+  const [showAdvancedFields, setShowAdvancedFields] = useState(false);
   const [activeItemDetail, setActiveItemDetail] = useState<ClothingItem | null>(null);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
 
@@ -174,11 +176,13 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
 
   const openAddModal = () => {
     resetForm();
+    setShowAdvancedFields(false);
     setIsAddModalOpen(true);
   };
 
   const openEditModal = (item: ClothingItem) => {
     setEditingItem(item);
+    setShowAdvancedFields(true);
     setName(item.name);
     setCategory(item.category);
     setBrand(item.brand || '');
@@ -294,6 +298,47 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Compact 3-Stat Economics & Closet Health Strip */}
+      {items.length > 0 && (() => {
+        const totalValue = items.reduce((sum, i) => sum + (i.price ?? 0), 0);
+        const pricedWithWears = items.filter((i) => i.costPerWear !== null && i.costPerWear !== undefined);
+        const avgCpw =
+          pricedWithWears.length > 0
+            ? pricedWithWears.reduce((s, i) => s + (i.costPerWear ?? 0), 0) / pricedWithWears.length
+            : null;
+        const dirtyTotal = items.filter(
+          (i) => i.status === 'needs_wash' || i.wearsSinceWash >= i.maxWearsBeforeWash
+        ).length;
+
+        return (
+          <div
+            onClick={openEconomicsModal}
+            className="bg-white dark:bg-stone-900 rounded-2xl p-4 border border-stone-200 dark:border-stone-800 hover:border-amber-400 dark:hover:border-amber-600 shadow-xs cursor-pointer transition-all grid grid-cols-3 gap-3 items-center"
+          >
+            <div>
+              <span className="text-[11px] font-semibold text-stone-500 dark:text-stone-400">Closet Value</span>
+              <div className="text-base sm:text-lg font-bold font-mono text-stone-900 dark:text-stone-100">
+                {totalValue > 0 ? `$${totalValue.toFixed(0)}` : 'Add prices'}
+              </div>
+            </div>
+            <div>
+              <span className="text-[11px] font-semibold text-stone-500 dark:text-stone-400">Avg Cost / Wear</span>
+              <div className="text-base sm:text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                {avgCpw !== null ? `$${avgCpw.toFixed(2)}` : '--'}
+              </div>
+            </div>
+            <div className="text-right">
+              <span className="text-[11px] font-semibold text-stone-500 dark:text-stone-400">
+                {dirtyTotal > 0 ? `${dirtyTotal} Need Wash` : 'All Clean'}
+              </span>
+              <div className="text-xs font-bold text-amber-700 dark:text-amber-400 mt-0.5">
+                View Insights →
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Filter Toolbar */}
       <div className="bg-white dark:bg-stone-900 rounded-2xl p-4 border border-stone-200 dark:border-stone-800 shadow-sm space-y-4">
@@ -786,6 +831,24 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                 </div>
               </div>
 
+              {/* Progressive Disclosure Toggle for Optional Details */}
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedFields((prev) => !prev)}
+                  className="w-full flex items-center justify-between px-3.5 py-2.5 bg-stone-50 dark:bg-stone-800/70 hover:bg-stone-100 dark:hover:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-xs font-semibold text-stone-700 dark:text-stone-300 transition-colors"
+                >
+                  <span>
+                    {showAdvancedFields
+                      ? 'Hide Optional Details'
+                      : 'More Details (Optional: Brand, Size, Price / CPW, Wash Limit, Tags)'}
+                  </span>
+                  <ChevronDown className={`w-4 h-4 transition-transform ${showAdvancedFields ? 'rotate-180' : ''}`} />
+                </button>
+              </div>
+
+              {showAdvancedFields && (
+                <div className="space-y-4 pt-1">
               {/* Brand & Size */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -904,6 +967,8 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                   </div>
                 )}
               </div>
+                </div>
+              )}
 
               {/* Buttons */}
               <div className="flex justify-end space-x-3 pt-4 border-t border-stone-100 dark:border-stone-800">

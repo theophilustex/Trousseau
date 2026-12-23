@@ -204,6 +204,18 @@ export const ApiClient = {
     return this.request<{ economics: WardrobeEconomics }>('/api/items/economics');
   },
 
+  async seedSampleWardrobe(): Promise<{ createdItems: number; createdOutfits: number }> {
+    return this.request<{ createdItems: number; createdOutfits: number }>('/api/items/sample', {
+      method: 'POST'
+    });
+  },
+
+  async clearSampleWardrobe(): Promise<{ deletedItems: number; deletedOutfits: number }> {
+    return this.request<{ deletedItems: number; deletedOutfits: number }>('/api/items/sample', {
+      method: 'DELETE'
+    });
+  },
+
   async uploadPhoto(file: File, removeBackground: boolean = false): Promise<{ imageUrl: string; thumbnailUrl: string; hasTransparentBg: boolean }> {
     const formData = new FormData();
     formData.append('file', file);

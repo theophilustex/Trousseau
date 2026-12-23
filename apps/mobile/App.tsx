@@ -16,10 +16,15 @@ import {
   Switch
 } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import * as ImagePicker from 'expo-image-picker';
 import {
   formatTemp,
   formatCategoryLabel,
   ClothingCategories,
+  DEFAULT_MAX_WEARS,
+  Occasions,
+  type ClothingCategory,
+  type Occasion,
   type TemperatureUnit
 } from '@trousseau/shared';
 
@@ -36,13 +41,16 @@ interface ClothingItem {
   name: string;
   category: string;
   brand?: string | null;
+  size?: string | null;
   season?: string;
+  tags?: string[];
   thumbnailUrl?: string | null;
   imageUrl?: string | null;
   wearsSinceWash: number;
   maxWearsBeforeWash: number;
   totalLifetimeWears?: number;
   totalWashes?: number;
+  rainFriendly?: boolean;
   price?: number | null;
   costPerWear?: number | null;
   status: string;
@@ -281,6 +289,27 @@ export default function App() {
   const [wardrobeCategory, setWardrobeCategory] = useState<string>('all');
   const [wardrobeSearch, setWardrobeSearch] = useState<string>('');
   const [selectedItem, setSelectedItem] = useState<ClothingItem | null>(null);
+
+  // Add / Edit Item modal state (mobile camera & quick add)
+  const [isItemFormVisible, setIsItemFormVisible] = useState(false);
+  const [editingItem, setEditingItem] = useState<ClothingItem | null>(null);
+  const [itemName, setItemName] = useState('');
+  const [itemCategory, setItemCategory] = useState<ClothingCategory>('tops');
+  const [itemBrand, setItemBrand] = useState('');
+  const [itemSize, setItemSize] = useState('');
+  const [itemPrice, setItemPrice] = useState('');
+  const [itemMaxWears, setItemMaxWears] = useState<string>(String(DEFAULT_MAX_WEARS['tops']));
+  const [itemRainFriendly, setItemRainFriendly] = useState(false);
+  const [itemPhotoUri, setItemPhotoUri] = useState<string | null>(null);
+  const [showItemAdvanced, setShowItemAdvanced] = useState(false);
+  const [isItemSaving, setIsItemSaving] = useState(false);
+
+  // Create Outfit modal state
+  const [isCreateOutfitVisible, setIsCreateOutfitVisible] = useState(false);
+  const [newOutfitName, setNewOutfitName] = useState('');
+  const [newOutfitOccasion, setNewOutfitOccasion] = useState<Occasion>('casual');
+  const [selectedOutfitItemIds, setSelectedOutfitItemIds] = useState<string[]>([]);
+  const [isOutfitSaving, setIsOutfitSaving] = useState(false);
 
   // Today modals: Swap, Confirm with Event Tag, Add Additional Outfit
   const [swapTargetLogId, setSwapTargetLogId] = useState<string | null | undefined>(undefined);
@@ -833,12 +862,244 @@ export default function App() {
       }
 
       setConfirmTargetSlot(null);
-      Alert.alert('Wear Confirmed!', 'Your wear count has been updated and laundry thresholds recalculated.');
+
+      // Build rich cause-and-effect feedback summary
+      const outfitItems = (slot.outfit.items || []).map(
+        (it) => allItems.find((x) => x.id === it.id) || it
+      );
+      const newlyDirty = outfitItems.filter(
+        (it) => it.status === 'clean' && it.wearsSinceWash + 1 >= it.maxWearsBeforeWash
+      );
+      const tagPart = eventTag ? ` for ${eventTag}` : '';
+      const laundryPart =
+        newlyDirty.length > 0
+          ? `\n\n🧺 Moved to Laundry Bin: ${newlyDirty.map((i) => i.name).join(', ')}.`
+          : '\n\nAll items are still clean and ready for another wear.';
+
+      Alert.alert(
+        'Wear Confirmed!',
+        `Logged "${slot.outfit.name}"${tagPart} (${outfitItems.length} item${outfitItems.length === 1 ? '' : 's'} updated).${laundryPart}`
+      );
       await loadDashboardData();
     } catch (err: any) {
       Alert.alert('Error', err.message || 'Failed to confirm wear');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  // Sample Wardrobe seed & clear
+  const handleSeedSampleWardrobe = async () => {
+    setIsLoading(true);
+    try {
+      const res = await apiRequest('/api/items/sample', { method: 'POST' });
+      await loadDashboardData();
+      Alert.alert(
+        'Sample Wardrobe Loaded!',
+        `Added ${res.createdItems} sample items and ${res.createdOutfits} outfits so you can explore right away. Clear them anytime from the top banner.`
+      );
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Could not load sample wardrobe');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleClearSampleWardrobe = async () => {
+    setIsLoading(true);
+    try {
+      const res = await apiRequest('/api/items/sample', { method: 'DELETE' });
+      await loadDashboardData();
+      Alert.alert('Sample Data Cleared', `Removed ${res.deletedItems} sample items and ${res.deletedOutfits} sample outfits.`);
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Could not clear sample wardrobe');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Mobile Photo Upload + Add / Edit Clothing Item
+  const openMobileAddItem = () => {
+    setEditingItem(null);
+    setItemName('');
+    setItemCategory('tops');
+    setItemBrand('');
+    setItemSize('');
+    setItemPrice('');
+    setItemMaxWears(String(DEFAULT_MAX_WEARS['tops']));
+    setItemRainFriendly(false);
+    setItemPhotoUri(null);
+    setShowItemAdvanced(false);
+    setIsItemFormVisible(true);
+  };
+
+  const openMobileEditItem = (item: ClothingItem) => {
+    setEditingItem(item);
+    setItemName(item.name);
+    setItemCategory((item.category as ClothingCategory) || 'tops');
+    setItemBrand(item.brand || '');
+    setItemSize(item.size || '');
+    setItemPrice(item.price != null ? String(item.price) : '');
+    setItemMaxWears(String(item.maxWearsBeforeWash));
+    setItemRainFriendly(Boolean(item.rainFriendly));
+    setItemPhotoUri(null);
+    setShowItemAdvanced(true);
+    setSelectedItem(null);
+    setIsItemFormVisible(true);
+  };
+
+  const handlePickItemPhoto = async (source: 'camera' | 'gallery') => {
+    try {
+      if (source === 'camera') {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          Alert.alert('Camera Permission', 'Please allow camera access to photograph your clothes.');
+          return;
+        }
+        const res = await ImagePicker.launchCameraAsync({
+          mediaTypes: ['images'],
+          quality: 0.8
+        });
+        if (!res.canceled && res.assets?.[0]?.uri) {
+          setItemPhotoUri(res.assets[0].uri);
+        }
+      } else {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) {
+          Alert.alert('Photo Library Permission', 'Please allow photo library access to pick a garment photo.');
+          return;
+        }
+        const res = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images'],
+          quality: 0.8
+        });
+        if (!res.canceled && res.assets?.[0]?.uri) {
+          setItemPhotoUri(res.assets[0].uri);
+        }
+      }
+    } catch (err: any) {
+      Alert.alert('Photo Error', err?.message || 'Unable to select photo.');
+    }
+  };
+
+  const uploadLocalPhoto = async (localUri: string): Promise<{ imageUrl: string; thumbnailUrl: string; hasTransparentBg: boolean }> => {
+    const normalized = normalizeServerUrl(serverUrl);
+    if (normalized.error) throw new Error(normalized.error);
+
+    const filename = localUri.split('/').pop() || 'garment.jpg';
+    const ext = filename.split('.').pop()?.toLowerCase() || 'jpg';
+    const mimeType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+
+    const formData = new FormData();
+    formData.append('file', {
+      uri: localUri,
+      name: filename,
+      type: mimeType
+    } as any);
+    formData.append('removeBackground', 'false');
+
+    const res = await fetch(`${normalized.url}/api/items/upload`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body: formData
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Photo upload failed (HTTP ${res.status}): ${errText.slice(0, 120)}`);
+    }
+    return await res.json();
+  };
+
+  const handleSaveMobileItem = async () => {
+    if (!itemName.trim()) {
+      Alert.alert('Name Required', 'Please enter a name for this clothing item.');
+      return;
+    }
+
+    setIsItemSaving(true);
+    try {
+      let uploaded: { imageUrl: string; thumbnailUrl: string; hasTransparentBg: boolean } | null = null;
+      if (itemPhotoUri) {
+        uploaded = await uploadLocalPhoto(itemPhotoUri);
+      }
+
+      const parsedPrice = itemPrice.trim() ? parseFloat(itemPrice) : undefined;
+      const parsedMaxWears = parseInt(itemMaxWears, 10) || DEFAULT_MAX_WEARS[itemCategory] || 2;
+
+      const payload: any = {
+        name: itemName.trim(),
+        category: itemCategory,
+        brand: itemBrand.trim() || undefined,
+        size: itemSize.trim() || undefined,
+        maxWearsBeforeWash: parsedMaxWears,
+        rainFriendly: itemRainFriendly,
+        price: parsedPrice && !Number.isNaN(parsedPrice) ? parsedPrice : undefined,
+        ...(uploaded
+          ? {
+              imageUrl: uploaded.imageUrl,
+              thumbnailUrl: uploaded.thumbnailUrl,
+              hasTransparentBg: uploaded.hasTransparentBg
+            }
+          : {})
+      };
+
+      if (editingItem) {
+        await apiRequest(`/api/items/${editingItem.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload)
+        });
+      } else {
+        await apiRequest('/api/items', {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        });
+      }
+
+      setIsItemFormVisible(false);
+      await loadDashboardData();
+    } catch (err: any) {
+      Alert.alert('Save Failed', err.message || 'Could not save clothing item.');
+    } finally {
+      setIsItemSaving(false);
+    }
+  };
+
+  // Mobile Create Outfit
+  const handleSaveMobileOutfit = async () => {
+    if (!newOutfitName.trim()) {
+      Alert.alert('Outfit Name Required', 'Please give your outfit a name.');
+      return;
+    }
+    if (selectedOutfitItemIds.length === 0) {
+      Alert.alert('Select Items', 'Tap at least one clothing item to include in this outfit.');
+      return;
+    }
+
+    setIsOutfitSaving(true);
+    try {
+      await apiRequest('/api/outfits', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newOutfitName.trim(),
+          occasion: newOutfitOccasion,
+          season: 'all_season',
+          isPublic: false,
+          itemIds: selectedOutfitItemIds
+        })
+      });
+      setIsCreateOutfitVisible(false);
+      setNewOutfitName('');
+      setSelectedOutfitItemIds([]);
+      await loadDashboardData();
+      Alert.alert('Outfit Created!', `"${newOutfitName.trim()}" is now ready for daily recommendations.`);
+    } catch (err: any) {
+      Alert.alert('Save Failed', err.message || 'Could not create outfit.');
+    } finally {
+      setIsOutfitSaving(false);
     }
   };
 
@@ -1323,6 +1584,27 @@ export default function App() {
         {/* ======================== TAB 1: TODAY ======================== */}
         {activeTab === 'today' && (
           <View style={{ gap: 16 }}>
+            {/* Sample Wardrobe Banner */}
+            {allItems.some((i) => i.tags?.includes('sample_demo')) && (
+              <View style={[styles.sampleBanner, isDark && styles.offlineBannerDark]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.offlineBannerTitle, isDark && { color: '#fcd34d' }]}>
+                    ✨ Sample Wardrobe Active
+                  </Text>
+                  <Text style={[styles.offlineBannerSub, isDark && styles.subtextDark]}>
+                    Explore freely, then clear sample data anytime.
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.offlineRetryBtn}
+                  onPress={handleClearSampleWardrobe}
+                  disabled={isLoading}
+                >
+                  <Text style={styles.offlineRetryText}>Clear</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
             {dailySlots.length > 0 ? (
               <>
                 {dailySlots.map((slot, index) => {
@@ -1449,11 +1731,63 @@ export default function App() {
                 )}
               </>
             ) : (
-              <View style={[styles.emptyCard, isDark && styles.cardDark]}>
-                <Text style={[styles.emptyTitle, isDark && styles.textDark]}>No Outfit Scheduled</Text>
-                <Text style={[styles.emptyText, isDark && styles.subtextDark]}>
-                  Create outfits on the web app or add clothing items to get started.
-                </Text>
+              <View style={[styles.outfitCard, isDark && styles.cardDark, { gap: 14 }]}>
+                <View style={{ alignItems: 'center' }}>
+                  <Text style={{ fontSize: 28, marginBottom: 4 }}>✨</Text>
+                  <Text style={[styles.outfitListName, isDark && styles.textDark, { textAlign: 'center' }]}>
+                    Welcome to Trousseau
+                  </Text>
+                  <Text style={[styles.emptyText, isDark && styles.subtextDark, { marginTop: 4 }]}>
+                    3 quick steps to unlock daily outfits & automatic laundry tracking:
+                  </Text>
+                </View>
+
+                <View style={{ gap: 8 }}>
+                  <TouchableOpacity
+                    style={[styles.stepCard, isDark && styles.itemBoxDark]}
+                    onPress={openMobileAddItem}
+                  >
+                    <Text style={[styles.settingsLabel, isDark && styles.textDark]}>
+                      1. Add 3+ Clothes ({Math.min(allItems.length, 3)}/3)
+                    </Text>
+                    <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                      Snap a photo with your camera or enter a quick name & category.
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.stepCard, isDark && styles.itemBoxDark]}
+                    onPress={() => {
+                      setSelectedOutfitItemIds([]);
+                      setNewOutfitName('');
+                      setIsCreateOutfitVisible(true);
+                    }}
+                  >
+                    <Text style={[styles.settingsLabel, isDark && styles.textDark]}>
+                      2. Build Your First Outfit ({Math.min(allOutfits.length, 1)}/1)
+                    </Text>
+                    <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                      Combine your clothes into a look for daily recommendations.
+                    </Text>
+                  </TouchableOpacity>
+
+                  <View style={[styles.stepCard, isDark && styles.itemBoxDark]}>
+                    <Text style={[styles.settingsLabel, isDark && styles.textDark]}>
+                      3. Confirm Today's Wear
+                    </Text>
+                    <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                      Tap "I Wore This" to auto-track wear counts & laundry limits.
+                    </Text>
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  style={styles.confirmButton}
+                  onPress={handleSeedSampleWardrobe}
+                  disabled={isLoading}
+                >
+                  <Text style={styles.confirmButtonText}>✨ Load Sample Wardrobe to Try</Text>
+                </TouchableOpacity>
               </View>
             )}
 
@@ -1589,6 +1923,12 @@ export default function App() {
                   {filteredWardrobeItems.length} of {allItems.length} items
                 </Text>
               </View>
+              <TouchableOpacity
+                style={styles.addHeaderBtn}
+                onPress={openMobileAddItem}
+              >
+                <Text style={styles.addHeaderBtnText}>+ Add Item</Text>
+              </TouchableOpacity>
             </View>
 
             {/* Search Input */}
@@ -1706,8 +2046,16 @@ export default function App() {
                   {allOutfits.length} outfit{allOutfits.length === 1 ? '' : 's'}
                 </Text>
               </View>
-              <TouchableOpacity onPress={() => loadDashboardData()} style={[styles.smallBtn, isDark && styles.toggleBtnDark]}>
-                <Text style={[styles.smallBtnText, isDark && styles.textDark]}>↻ Sync</Text>
+              <TouchableOpacity
+                style={styles.addHeaderBtn}
+                onPress={() => {
+                  setSelectedOutfitItemIds([]);
+                  setNewOutfitName('');
+                  setNewOutfitOccasion('casual');
+                  setIsCreateOutfitVisible(true);
+                }}
+              >
+                <Text style={styles.addHeaderBtnText}>+ New Outfit</Text>
               </TouchableOpacity>
             </View>
 
@@ -2040,6 +2388,17 @@ export default function App() {
                 <Text style={{ color: '#ef4444', fontSize: 13, fontWeight: '700' }}>🚪 Change Server / Disconnect</Text>
               </TouchableOpacity>
             </View>
+
+            {/* How Trousseau Works Quick Guide */}
+            <View style={[styles.outfitCard, isDark && styles.cardDark, { gap: 10 }]}>
+              <Text style={[styles.settingsLabel, isDark && styles.textDark]}>How Trousseau Works</Text>
+              <Text style={[styles.sectionSub, isDark && styles.subtextDark, { lineHeight: 18 }]}>
+                1. Add Clothes — Snap photos in Wardrobe (+ Add Item). Adding prices unlocks Cost-Per-Wear.{'\n'}
+                2. Build Outfits — Combine items in Outfits (+ New Outfit) by occasion.{'\n'}
+                3. Confirm Wear — Tap "I Wore This" on Today. Add extra outfits for multi-event days.{'\n'}
+                4. Automatic Laundry & Travel — Items move to Laundry when they hit their wear limit, and upcoming days are cached offline for travel.
+              </Text>
+            </View>
           </View>
         )}
       </ScrollView>
@@ -2168,6 +2527,14 @@ export default function App() {
                   )}
 
                   <View style={{ gap: 10, marginTop: 18 }}>
+                    <TouchableOpacity
+                      style={[styles.swapButton, isDark && { backgroundColor: '#292524', borderColor: '#3b3533' }]}
+                      onPress={() => openMobileEditItem(selectedItem)}
+                      disabled={isLoading}
+                    >
+                      <Text style={[styles.swapButtonText, isDark && styles.textDark]}>✏️ Edit Item</Text>
+                    </TouchableOpacity>
+
                     {(selectedItem.wearsSinceWash > 0 || selectedItem.status === 'needs_wash') && (
                       <TouchableOpacity
                         style={styles.confirmButton}
@@ -2515,6 +2882,312 @@ export default function App() {
           </View>
         </View>
       </Modal>
+      {/* ======================== MODAL: ADD / EDIT CLOTHING ITEM (CAMERA & QUICK ADD) ======================== */}
+      <Modal
+        visible={isItemFormVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setIsItemFormVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, isDark && styles.cardDark]}>
+            <View style={[styles.modalHeader, isDark && { borderBottomColor: '#292524' }]}>
+              <Text style={[styles.modalTitle, isDark && styles.textDark]}>
+                {editingItem ? 'Edit Clothing Item' : 'Add Clothing Item'}
+              </Text>
+              <TouchableOpacity onPress={() => setIsItemFormVisible(false)}>
+                <Text style={styles.closeText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ paddingVertical: 14 }} keyboardShouldPersistTaps="handled">
+              {/* Photo Capture / Gallery Picker */}
+              <View style={{ marginBottom: 14 }}>
+                <Text style={[styles.label, isDark && styles.subtextDark]}>Item Photo</Text>
+                {(itemPhotoUri || editingItem?.imageUrl || editingItem?.thumbnailUrl) && (
+                  <View style={{ alignItems: 'center', marginBottom: 10 }}>
+                    <Image
+                      source={{
+                        uri: itemPhotoUri || `${cleanBase}${editingItem?.imageUrl || editingItem?.thumbnailUrl}`
+                      }}
+                      style={{ width: 120, height: 120, borderRadius: 14 }}
+                      resizeMode="contain"
+                    />
+                  </View>
+                )}
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TouchableOpacity
+                    style={[styles.swapButton, { flex: 1, paddingVertical: 10 }, isDark && { backgroundColor: '#292524', borderColor: '#3b3533' }]}
+                    onPress={() => handlePickItemPhoto('camera')}
+                  >
+                    <Text style={[styles.swapButtonText, isDark && styles.textDark]}>📷 Take Photo</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.swapButton, { flex: 1, paddingVertical: 10 }, isDark && { backgroundColor: '#292524', borderColor: '#3b3533' }]}
+                    onPress={() => handlePickItemPhoto('gallery')}
+                  >
+                    <Text style={[styles.swapButtonText, isDark && styles.textDark]}>🖼️ Gallery</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* Item Name */}
+              <View style={styles.inputGroup}>
+                <Text style={[styles.label, isDark && styles.subtextDark]}>Item Name *</Text>
+                <TextInput
+                  style={[styles.input, isDark && styles.searchInputDark]}
+                  value={itemName}
+                  onChangeText={setItemName}
+                  placeholder="e.g. Oxford Cotton Shirt"
+                  placeholderTextColor="#78716c"
+                />
+              </View>
+
+              {/* Category Picker */}
+              <View style={styles.inputGroup}>
+                <Text style={[styles.label, isDark && styles.subtextDark]}>Category *</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                  {ClothingCategories.map((cat) => {
+                    const active = itemCategory === cat;
+                    return (
+                      <TouchableOpacity
+                        key={cat}
+                        onPress={() => {
+                          setItemCategory(cat);
+                          if (!editingItem) setItemMaxWears(String(DEFAULT_MAX_WEARS[cat]));
+                        }}
+                        style={[
+                          styles.filterPill,
+                          isDark && styles.filterPillDark,
+                          active && styles.filterPillActive
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.filterPillText,
+                            isDark && styles.subtextDark,
+                            active && styles.filterPillTextActive
+                          ]}
+                        >
+                          {formatCategoryLabel(cat)}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+
+              {/* Collapsible Optional Details */}
+              <TouchableOpacity
+                style={[styles.swapButton, { marginBottom: 14, paddingVertical: 10 }, isDark && { backgroundColor: '#292524', borderColor: '#3b3533' }]}
+                onPress={() => setShowItemAdvanced((prev) => !prev)}
+              >
+                <Text style={[styles.swapButtonText, isDark && styles.textDark]}>
+                  {showItemAdvanced ? '▲ Hide Optional Details' : '▼ More Details (Brand, Size, Price, Wash Limit)'}
+                </Text>
+              </TouchableOpacity>
+
+              {showItemAdvanced && (
+                <View style={{ gap: 12, marginBottom: 14 }}>
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.label, isDark && styles.subtextDark]}>Brand</Text>
+                      <TextInput
+                        style={[styles.input, isDark && styles.searchInputDark]}
+                        value={itemBrand}
+                        onChangeText={setItemBrand}
+                        placeholder="e.g. Uniqlo"
+                        placeholderTextColor="#78716c"
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.label, isDark && styles.subtextDark]}>Size</Text>
+                      <TextInput
+                        style={[styles.input, isDark && styles.searchInputDark]}
+                        value={itemSize}
+                        onChangeText={setItemSize}
+                        placeholder="e.g. M, 32/30"
+                        placeholderTextColor="#78716c"
+                      />
+                    </View>
+                  </View>
+
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.label, isDark && styles.subtextDark]}>Price ($ for CPW)</Text>
+                      <TextInput
+                        style={[styles.input, isDark && styles.searchInputDark]}
+                        value={itemPrice}
+                        onChangeText={setItemPrice}
+                        keyboardType="decimal-pad"
+                        placeholder="e.g. 65.00"
+                        placeholderTextColor="#78716c"
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.label, isDark && styles.subtextDark]}>Wears Before Wash</Text>
+                      <TextInput
+                        style={[styles.input, isDark && styles.searchInputDark]}
+                        value={itemMaxWears}
+                        onChangeText={setItemMaxWears}
+                        keyboardType="number-pad"
+                        placeholder="2"
+                        placeholderTextColor="#78716c"
+                      />
+                    </View>
+                  </View>
+
+                  <TouchableOpacity
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
+                    onPress={() => setItemRainFriendly((prev) => !prev)}
+                  >
+                    <Text style={{ fontSize: 16 }}>{itemRainFriendly ? '☑️' : '⬜'}</Text>
+                    <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                      Rain Friendly (water-resistant)
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              <TouchableOpacity
+                style={[styles.confirmButton, { marginBottom: 16 }]}
+                onPress={handleSaveMobileItem}
+                disabled={isItemSaving}
+              >
+                {isItemSaving ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <Text style={styles.confirmButtonText}>
+                    {editingItem ? 'Save Changes' : 'Save Clothing Item'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ======================== MODAL: CREATE OUTFIT ======================== */}
+      <Modal
+        visible={isCreateOutfitVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setIsCreateOutfitVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, isDark && styles.cardDark]}>
+            <View style={[styles.modalHeader, isDark && { borderBottomColor: '#292524' }]}>
+              <Text style={[styles.modalTitle, isDark && styles.textDark]}>Create New Outfit</Text>
+              <TouchableOpacity onPress={() => setIsCreateOutfitVisible(false)}>
+                <Text style={styles.closeText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ paddingVertical: 14 }} keyboardShouldPersistTaps="handled">
+              <View style={styles.inputGroup}>
+                <Text style={[styles.label, isDark && styles.subtextDark]}>Outfit Name *</Text>
+                <TextInput
+                  style={[styles.input, isDark && styles.searchInputDark]}
+                  value={newOutfitName}
+                  onChangeText={setNewOutfitName}
+                  placeholder="e.g. Smart Casual Office"
+                  placeholderTextColor="#78716c"
+                />
+              </View>
+
+              <View style={styles.inputGroup}>
+                <Text style={[styles.label, isDark && styles.subtextDark]}>Occasion</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                  {Occasions.map((occ) => {
+                    const active = newOutfitOccasion === occ;
+                    return (
+                      <TouchableOpacity
+                        key={occ}
+                        onPress={() => setNewOutfitOccasion(occ)}
+                        style={[
+                          styles.filterPill,
+                          isDark && styles.filterPillDark,
+                          active && styles.filterPillActive
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.filterPillText,
+                            isDark && styles.subtextDark,
+                            active && styles.filterPillTextActive
+                          ]}
+                        >
+                          {formatCategoryLabel(occ)}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+
+              <Text style={[styles.label, isDark && styles.subtextDark]}>
+                Select Clothes ({selectedOutfitItemIds.length} selected)
+              </Text>
+              {allItems.length === 0 ? (
+                <Text style={[styles.sectionSub, isDark && styles.subtextDark, { marginBottom: 14 }]}>
+                  Add clothes in the Wardrobe tab first.
+                </Text>
+              ) : (
+                <View style={styles.itemsGrid}>
+                  {allItems.map((item) => {
+                    const picked = selectedOutfitItemIds.includes(item.id);
+                    return (
+                      <TouchableOpacity
+                        key={item.id}
+                        onPress={() =>
+                          setSelectedOutfitItemIds((prev) =>
+                            prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id]
+                          )
+                        }
+                        style={[
+                          styles.itemBox,
+                          isDark && styles.itemBoxDark,
+                          picked && { borderColor: '#d97706', borderWidth: 2 }
+                        ]}
+                      >
+                        {item.thumbnailUrl || item.imageUrl ? (
+                          <Image
+                            source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
+                            style={{ width: 56, height: 56, marginBottom: 4 }}
+                            resizeMode="contain"
+                          />
+                        ) : (
+                          <View style={[styles.miniItemPlaceholder, isDark && styles.itemPlaceholderDark]}>
+                            <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>
+                              {formatCategoryLabel(item.category).slice(0, 4)}
+                            </Text>
+                          </View>
+                        )}
+                        <Text style={[styles.itemName, isDark && styles.textDark]} numberOfLines={1}>
+                          {picked ? '✓ ' : ''}{item.name}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+
+              <TouchableOpacity
+                style={[styles.confirmButton, { marginBottom: 16 }]}
+                onPress={handleSaveMobileOutfit}
+                disabled={isOutfitSaving}
+              >
+                {isOutfitSaving ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <Text style={styles.confirmButtonText}>Save Outfit</Text>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
       {/* ======================== MODAL: FULLSCREEN IMAGE LIGHTBOX ======================== */}
       <Modal
         visible={lightboxImage !== null}
@@ -3473,5 +4146,36 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginTop: 14,
     textAlign: 'center'
+  },
+  sampleBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 10
+  },
+  stepCard: {
+    backgroundColor: '#f5f5f4',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#e7e5e4',
+    gap: 2
+  },
+  addHeaderBtn: {
+    backgroundColor: '#1c1917',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 12
+  },
+  addHeaderBtnText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: 'bold'
   }
 });

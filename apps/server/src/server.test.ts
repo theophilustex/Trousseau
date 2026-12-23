@@ -10,6 +10,7 @@ import { BackupService } from './services/backup.js';
 import { TripService } from './services/trips.js';
 import { BriefingService } from './services/briefing.js';
 import { ServerLogService } from './services/logger.js';
+import { SampleWardrobeService } from './services/sample.js';
 
 describe('Trousseau Core Engine Tests', () => {
   let userId: string;
@@ -452,5 +453,25 @@ describe('Trousseau Core Engine Tests', () => {
     // Custom day count (e.g. 10 days)
     const plan10 = await RecommendationService.getUpcomingPlan(userId, 10);
     expect(plan10.length).toBe(10);
+  });
+
+  it('18. Seeds and cleanly clears Sample Wardrobe without affecting user items', async () => {
+    const beforeCount = (await ClothingItemService.list(userId)).length;
+
+    const seeded = await SampleWardrobeService.seed(userId);
+    expect(seeded.createdItems).toBeGreaterThanOrEqual(8);
+    expect(seeded.createdOutfits).toBeGreaterThanOrEqual(3);
+
+    // Calling seed again should be idempotent
+    const secondSeed = await SampleWardrobeService.seed(userId);
+    expect(secondSeed.createdItems).toBe(0);
+
+    const cleared = await SampleWardrobeService.clear(userId);
+    expect(cleared.deletedItems).toBe(seeded.createdItems);
+    expect(cleared.deletedOutfits).toBe(seeded.createdOutfits);
+
+    // Original user items remain untouched
+    const afterCount = (await ClothingItemService.list(userId)).length;
+    expect(afterCount).toBe(beforeCount);
   });
 });

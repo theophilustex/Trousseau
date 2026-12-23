@@ -37,10 +37,11 @@ export const App: React.FC = () => {
   const [weather, setWeather] = useState<WeatherForecast | null>(null);
   const [recommendations, setRecommendations] = useState<OutfitRecommendation[]>([]);
 
-  // Modals
+  // Modals & notifications
   const [activeSocialOutfit, setActiveSocialOutfit] = useState<Outfit | null>(null);
   const [isBackupOpen, setIsBackupOpen] = useState(false);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
+  const [wearToast, setWearToast] = useState<string | null>(null);
 
   // User & preferences
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -217,6 +218,12 @@ export const App: React.FC = () => {
 
     const logIdToConfirm = targetLogId ?? todayLogs[0]?.id;
 
+    // Determine which outfit is being confirmed so we can build a helpful summary toast
+    const existingLog = todayLogs.find((l) => l.id === logIdToConfirm);
+    const resolvedOutfitId =
+      replacementOutfitId || existingLog?.outfitId || recommendations[0]?.outfit?.id || outfits[0]?.id;
+    const resolvedOutfit = outfits.find((o) => o.id === resolvedOutfitId);
+
     if (logIdToConfirm) {
       await ApiClient.confirmWear(logIdToConfirm, {
         status,
@@ -224,24 +231,51 @@ export const App: React.FC = () => {
         eventTag,
         photoUrl
       });
-    } else {
-      // Find default or replacement outfit
-      const targetOutfitId = replacementOutfitId || recommendations[0]?.outfit?.id || outfits[0]?.id;
-      if (targetOutfitId) {
-        const targetOutfit = outfits.find(o => o.id === targetOutfitId);
-        if (targetOutfit) {
-          await ApiClient.logWear({
-            outfitId: targetOutfit.id,
-            itemIds: targetOutfit.itemIds,
-            date: new Date().toISOString().split('T')[0],
-            status: 'worn',
-            eventTag,
-            photoUrl
-          });
-        }
-      }
+    } else if (resolvedOutfit) {
+      await ApiClient.logWear({
+        outfitId: resolvedOutfit.id,
+        itemIds: resolvedOutfit.itemIds,
+        date: new Date().toISOString().split('T')[0],
+        status: 'worn',
+        eventTag,
+        photoUrl
+      });
     }
+
     await loadAllData();
+
+    if (status === 'worn' && resolvedOutfit) {
+      const outfitItems = (resolvedOutfit.items || []).map(
+        (it) => items.find((x) => x.id === it.id) || it
+      );
+      const newlyDirty = outfitItems.filter(
+        (it) => it.status === 'clean' && it.wearsSinceWash + 1 >= it.maxWearsBeforeWash
+      );
+      const tagPart = eventTag ? ` for ${eventTag}` : '';
+      const laundryPart =
+        newlyDirty.length > 0
+          ? ` • ${newlyDirty.map((i) => i.name).join(', ')} moved to Laundry Bin`
+          : ' • All items still clean';
+      const msg = `Logged "${resolvedOutfit.name}"${tagPart}! Updated ${outfitItems.length} item${outfitItems.length === 1 ? '' : 's'}${laundryPart}.`;
+      setWearToast(msg);
+      setTimeout(() => setWearToast(null), 5500);
+    }
+  };
+
+  const handleSeedSampleWardrobe = async () => {
+    const res = await ApiClient.seedSampleWardrobe();
+    await loadAllData();
+    if (res.createdItems > 0) {
+      setWearToast(`Loaded ${res.createdItems} sample items and ${res.createdOutfits} outfits! Explore freely and clear them anytime.`);
+      setTimeout(() => setWearToast(null), 5500);
+    }
+  };
+
+  const handleClearSampleWardrobe = async () => {
+    const res = await ApiClient.clearSampleWardrobe();
+    await loadAllData();
+    setWearToast(`Cleared ${res.deletedItems} sample items and ${res.deletedOutfits} sample outfits.`);
+    setTimeout(() => setWearToast(null), 4500);
   };
 
   const handlePlanOutfit = async (outfitId: string, eventTag?: string, status: 'planned' | 'worn' = 'planned') => {
@@ -291,6 +325,8 @@ export const App: React.FC = () => {
     (i) => i.status === 'needs_wash' || i.wearsSinceWash >= i.maxWearsBeforeWash
   ).length;
 
+  const hasSampleItems = items.some((i) => i.tags?.includes('sample_demo'));
+
   return (
     <div className="min-h-screen bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 flex flex-col transition-colors duration-200">
       <Navbar
@@ -303,6 +339,20 @@ export const App: React.FC = () => {
         onLogout={handleLogout}
       />
 
+      {wearToast && (
+        <div className="fixed bottom-5 right-5 z-50 max-w-md bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-950 px-4 py-3 rounded-2xl shadow-2xl border border-stone-700 dark:border-stone-300 text-xs sm:text-sm font-medium flex items-start space-x-3">
+          <span className="text-emerald-400 dark:text-emerald-600 font-bold">✓</span>
+          <span className="flex-1 leading-relaxed">{wearToast}</span>
+          <button
+            type="button"
+            onClick={() => setWearToast(null)}
+            className="text-stone-400 hover:text-white dark:hover:text-stone-900 font-bold ml-1"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       <main className="flex-1 pb-16">
         {currentTab === 'today' && (
           <TodayPlanner
@@ -310,10 +360,14 @@ export const App: React.FC = () => {
             todayLogs={todayLogs}
             recommendations={recommendations}
             allOutfits={outfits}
+            allItems={items}
+            hasSampleItems={hasSampleItems}
             tempUnit={tempUnit}
             onConfirmTodayWear={handleConfirmTodayWear}
             onPlanOutfit={handlePlanOutfit}
             onRemoveTodayOutfit={handleRemoveTodayOutfit}
+            onSeedSampleWardrobe={handleSeedSampleWardrobe}
+            onClearSampleWardrobe={handleClearSampleWardrobe}
             onGoToOutfitBuilder={() => setCurrentTab('outfits')}
             onGoToWardrobe={() => setCurrentTab('wardrobe')}
             onGoToLaundry={() => setCurrentTab('laundry')}
