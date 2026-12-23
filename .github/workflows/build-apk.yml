@@ -7,7 +7,14 @@ on:
       - 'apps/mobile/**'
       - 'packages/shared/**'
       - '.github/workflows/build-apk.yml'
+    tags:
+      - 'v*'
+  release:
+    types: [ published ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 env:
   ANDROID_HOME: /usr/local/lib/android/sdk
@@ -77,7 +84,7 @@ jobs:
         working-directory: apps/mobile/android
         run: ./gradlew assembleRelease --no-daemon
 
-      - name: Verify and Sign APK if needed
+      - name: Verify, Sign, and Rename APK to trousseau.apk
         working-directory: apps/mobile/android
         run: |
           ls -la app/build/outputs/apk/release/ || true
@@ -90,13 +97,37 @@ jobs:
             echo "Successfully signed: $FINAL_APK"
           fi
           APK_FILE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          echo "Inspecting $APK_FILE for bundled JS:"
-          unzip -l "$APK_FILE" | grep -E "index\.android\.bundle" || true
+          TARGET_APK="app/build/outputs/apk/release/trousseau.apk"
+          if [ "$APK_FILE" != "$TARGET_APK" ]; then
+            mv "$APK_FILE" "$TARGET_APK"
+          fi
+          echo "Inspecting $TARGET_APK for bundled JS:"
+          unzip -l "$TARGET_APK" | grep -E "index\.android\.bundle" || true
+          ls -lh "$TARGET_APK"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: trousseau-mobile-apk
-          path: apps/mobile/android/app/build/outputs/apk/release/*.apk
+          path: apps/mobile/android/app/build/outputs/apk/release/trousseau.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Attach trousseau.apk to GitHub Release (tag or published release)
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: apps/mobile/android/app/build/outputs/apk/release/trousseau.apk
+
+      - name: Publish trousseau.apk to rolling Latest GitHub Release
+        if: github.event_name != 'release' && !startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Trousseau Mobile (Latest)
+          body: |
+            Latest automated standalone Android APK build from `main`.
+
+            Download **`trousseau.apk`** from **Assets** below and install it on your Android device.
+          make_latest: true
+          files: apps/mobile/android/app/build/outputs/apk/release/trousseau.apk
