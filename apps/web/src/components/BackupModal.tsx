@@ -51,8 +51,14 @@ export const BackupModal: React.FC<BackupModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-md w-full p-6 space-y-6 shadow-2xl border border-stone-200 dark:border-stone-800">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 !mt-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white dark:bg-stone-900 rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-6 shadow-2xl border border-stone-200 dark:border-stone-800"
+      >
         <div className="flex justify-between items-center border-b border-stone-100 dark:border-stone-800 pb-3">
           <div className="flex items-center space-x-2">
             <FileArchive className="w-5 h-5 text-amber-700 dark:text-amber-500" />

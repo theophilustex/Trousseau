@@ -11,10 +11,17 @@ import {
   Alert,
   Modal,
   SafeAreaView,
-  StatusBar
+  StatusBar,
+  RefreshControl,
+  Switch
 } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
-import { formatTemp, type TemperatureUnit } from '@trousseau/shared';
+import {
+  formatTemp,
+  formatCategoryLabel,
+  ClothingCategories,
+  type TemperatureUnit
+} from '@trousseau/shared';
 
 interface WeatherData {
   tempCurrentC: number;
@@ -89,9 +96,9 @@ interface OfflineSnapshot {
 }
 
 type MobileAuthMode = 'login' | 'register' | 'reset';
-type MobileTab = 'today' | 'wardrobe' | 'outfits' | 'laundry';
+type MobileTab = 'today' | 'wardrobe' | 'outfits' | 'laundry' | 'settings';
 
-const WARDROBE_CATEGORIES = ['all', 'tops', 'bottoms', 'outerwear', 'footwear', 'dresses', 'accessories'];
+const WARDROBE_CATEGORIES: string[] = ['all', ...ClothingCategories];
 const EVENT_TAG_PRESETS = ['Work', 'Date Night', 'Casual', 'Formal', 'Gym', 'Party', 'Travel'];
 const FORECAST_DAY_PRESETS = [3, 5, 7, 10, 14, 21, 30];
 
@@ -227,7 +234,10 @@ export default function App() {
   // Navigation & preferences
   const [activeTab, setActiveTab] = useState<MobileTab>('today');
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
-  const [tempUnit, setTempUnit] = useState<TemperatureUnit>('C');
+  const [tempUnit, setTempUnit] = useState<TemperatureUnit>('F');
+  const [pullToRefreshEnabled, setPullToRefreshEnabled] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [lightboxImage, setLightboxImage] = useState<{ uri: string; title: string } | null>(null);
 
   // Auth inputs & mode
   const [authMode, setAuthMode] = useState<MobileAuthMode>('login');
@@ -284,16 +294,23 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [savedUrl, savedToken, savedDaysStr, cached] = await Promise.all([
+        const [savedUrl, savedToken, savedDaysStr, savedTempUnit, savedTheme, savedPullRefresh, cached] = await Promise.all([
           SecureStore.getItemAsync('trousseau_server_url'),
           SecureStore.getItemAsync('trousseau_token'),
           SecureStore.getItemAsync('trousseau_forecast_days'),
+          SecureStore.getItemAsync('trousseau_temp_unit'),
+          SecureStore.getItemAsync('trousseau_theme'),
+          SecureStore.getItemAsync('trousseau_pull_to_refresh'),
           loadOfflineSnapshot()
         ]);
 
         const restoredDays = savedDaysStr ? Math.min(30, Math.max(1, parseInt(savedDaysStr, 10) || 7)) : 7;
         setForecastDays(restoredDays);
         setCustomDaysInput(String(restoredDays));
+
+        if (savedTempUnit === 'C' || savedTempUnit === 'F') setTempUnit(savedTempUnit);
+        if (savedTheme === 'light' || savedTheme === 'dark') setTheme(savedTheme);
+        if (savedPullRefresh === 'false') setPullToRefreshEnabled(false);
 
         if (savedUrl) setServerUrl(savedUrl);
 
@@ -724,6 +741,42 @@ export default function App() {
       // ignore
     }
     await loadDashboardData(undefined, undefined, clamped, true);
+  };
+
+  const handleSetTempUnit = async (unit: TemperatureUnit) => {
+    setTempUnit(unit);
+    try {
+      await SecureStore.setItemAsync('trousseau_temp_unit', unit);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSetTheme = async (nextTheme: 'light' | 'dark') => {
+    setTheme(nextTheme);
+    try {
+      await SecureStore.setItemAsync('trousseau_theme', nextTheme);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleTogglePullToRefresh = async (enabled: boolean) => {
+    setPullToRefreshEnabled(enabled);
+    try {
+      await SecureStore.setItemAsync('trousseau_pull_to_refresh', String(enabled));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handlePullRefresh = async () => {
+    setIsRefreshing(true);
+    try {
+      await loadDashboardData(undefined, undefined, forecastDays, true);
+    } finally {
+      setIsRefreshing(false);
+    }
   };
 
   // Smart date rollover: if offline on a later day than last sync, look up today's date in cached upcomingPlan
@@ -1208,29 +1261,25 @@ export default function App() {
           </Text>
         </View>
 
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          {/* Temperature unit switcher */}
-          <TouchableOpacity
-            style={[styles.toggleBtn, isDark && styles.toggleBtnDark]}
-            onPress={() => setTempUnit((prev) => (prev === 'C' ? 'F' : 'C'))}
-          >
-            <Text style={[styles.toggleBtnText, isDark && styles.toggleBtnTextDark]}>°{tempUnit}</Text>
-          </TouchableOpacity>
-
-          {/* Theme switcher */}
-          <TouchableOpacity
-            style={[styles.toggleBtn, isDark && styles.toggleBtnDark]}
-            onPress={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
-          >
-            <Text style={{ fontSize: 13 }}>{isDark ? '☀️' : '🌙'}</Text>
-          </TouchableOpacity>
-
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
           {weather && (
             <View style={styles.weatherBadge}>
               <Text style={styles.weatherTemp}>{formatTemp(weather.tempCurrentC, tempUnit)}</Text>
               <Text style={styles.weatherDesc} numberOfLines={1}>{weather.description}</Text>
             </View>
           )}
+
+          {/* Settings gear icon */}
+          <TouchableOpacity
+            style={[
+              styles.toggleBtn,
+              isDark && styles.toggleBtnDark,
+              activeTab === 'settings' && { backgroundColor: '#d97706', borderColor: '#d97706' }
+            ]}
+            onPress={() => setActiveTab((prev) => (prev === 'settings' ? 'today' : 'settings'))}
+          >
+            <Text style={{ fontSize: 16 }}>⚙️</Text>
+          </TouchableOpacity>
         </View>
       </View>
 
@@ -1258,7 +1307,19 @@ export default function App() {
       )}
 
       {/* Main Tab Content */}
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          pullToRefreshEnabled ? (
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={handlePullRefresh}
+              tintColor={isDark ? '#fbbf24' : '#d97706'}
+              colors={['#d97706']}
+            />
+          ) : undefined
+        }
+      >
         {/* ======================== TAB 1: TODAY ======================== */}
         {activeTab === 'today' && (
           <View style={{ gap: 16 }}>
@@ -1309,25 +1370,37 @@ export default function App() {
 
                       {/* Items Grid */}
                       <View style={styles.itemsGrid}>
-                        {outfit.items?.map((item) => (
-                          <View key={item.id} style={[styles.itemBox, isDark && styles.itemBoxDark]}>
-                            {item.thumbnailUrl ? (
-                              <Image
-                                source={{ uri: `${cleanBase}${item.thumbnailUrl}` }}
-                                style={styles.itemImage}
-                                resizeMode="contain"
-                              />
-                            ) : (
-                              <View style={[styles.itemPlaceholder, isDark && styles.itemPlaceholderDark]}>
-                                <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>{item.category}</Text>
-                              </View>
-                            )}
-                            <Text style={[styles.itemName, isDark && styles.textDark]} numberOfLines={1}>{item.name}</Text>
-                            <Text style={[styles.itemWears, isDark && styles.subtextDark]}>
-                              {item.wearsSinceWash}/{item.maxWearsBeforeWash} wears
-                            </Text>
-                          </View>
-                        ))}
+                        {outfit.items?.map((item) => {
+                          const imgPath = item.imageUrl || item.thumbnailUrl;
+                          return (
+                            <TouchableOpacity
+                              key={item.id}
+                              activeOpacity={imgPath ? 0.75 : 1}
+                              onPress={() => {
+                                if (imgPath) setLightboxImage({ uri: `${cleanBase}${imgPath}`, title: item.name });
+                              }}
+                              style={[styles.itemBox, isDark && styles.itemBoxDark]}
+                            >
+                              {item.thumbnailUrl || item.imageUrl ? (
+                                <Image
+                                  source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
+                                  style={styles.itemImage}
+                                  resizeMode="contain"
+                                />
+                              ) : (
+                                <View style={[styles.itemPlaceholder, isDark && styles.itemPlaceholderDark]}>
+                                  <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>
+                                    {formatCategoryLabel(item.category)}
+                                  </Text>
+                                </View>
+                              )}
+                              <Text style={[styles.itemName, isDark && styles.textDark]} numberOfLines={1}>{item.name}</Text>
+                              <Text style={[styles.itemWears, isDark && styles.subtextDark]}>
+                                {item.wearsSinceWash}/{item.maxWearsBeforeWash} wears
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
                       </View>
 
                       {/* Confirmation & Swap Buttons */}
@@ -1460,20 +1533,30 @@ export default function App() {
                               showsHorizontalScrollIndicator={false}
                               contentContainerStyle={{ gap: 6, marginTop: 8 }}
                             >
-                              {displayOutfit.items.map((item) => (
-                                <View key={item.id} style={[styles.upcomingThumbChip, isDark && styles.itemBoxDark]}>
-                                  {item.thumbnailUrl || item.imageUrl ? (
-                                    <Image
-                                      source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
-                                      style={styles.upcomingThumbImg}
-                                      resizeMode="contain"
-                                    />
-                                  ) : null}
-                                  <Text style={[styles.upcomingThumbText, isDark && styles.textDark]} numberOfLines={1}>
-                                    {item.name}
-                                  </Text>
-                                </View>
-                              ))}
+                              {displayOutfit.items.map((item) => {
+                                const imgPath = item.imageUrl || item.thumbnailUrl;
+                                return (
+                                  <TouchableOpacity
+                                    key={item.id}
+                                    activeOpacity={imgPath ? 0.75 : 1}
+                                    onPress={() => {
+                                      if (imgPath) setLightboxImage({ uri: `${cleanBase}${imgPath}`, title: item.name });
+                                    }}
+                                    style={[styles.upcomingThumbChip, isDark && styles.itemBoxDark]}
+                                  >
+                                    {item.thumbnailUrl || item.imageUrl ? (
+                                      <Image
+                                        source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
+                                        style={styles.upcomingThumbImg}
+                                        resizeMode="contain"
+                                      />
+                                    ) : null}
+                                    <Text style={[styles.upcomingThumbText, isDark && styles.textDark]} numberOfLines={1}>
+                                      {item.name}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })}
                             </ScrollView>
                           )}
                         </>
@@ -1488,42 +1571,10 @@ export default function App() {
               ) : (
                 <View style={[styles.emptyCard, isDark && styles.cardDark, { padding: 18 }]}>
                   <Text style={[styles.emptyText, isDark && styles.subtextDark]}>
-                    Tap Sync to cache your next {forecastDays} days of outfits for offline travel.
+                    Pull down to refresh or open Settings to sync your next {forecastDays} days of outfits.
                   </Text>
                 </View>
               )}
-            </View>
-
-            {/* Utility Controls */}
-            <View style={{ flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', gap: 12, marginTop: 4 }}>
-              <TouchableOpacity style={styles.refreshButton} onPress={() => loadDashboardData()}>
-                <Text style={[styles.refreshText, isDark && styles.subtextDark]}>↻ Sync</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.refreshButton}
-                onPress={() => {
-                  setChangePwError(null);
-                  setCurrentPassword('');
-                  setNewPassword('');
-                  setConfirmNewPassword('');
-                  setIsChangePwVisible(true);
-                }}
-              >
-                <Text style={[styles.refreshText, isDark && styles.subtextDark]}>🔑 Reset Password</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.refreshButton}
-                onPress={() => {
-                  Alert.alert('Disconnect', 'Do you want to disconnect and switch servers?', [
-                    { text: 'Cancel', style: 'cancel' },
-                    { text: 'Disconnect', style: 'destructive', onPress: handleLogout }
-                  ]);
-                }}
-              >
-                <Text style={[styles.refreshText, { color: '#ef4444' }]}>🚪 Change Server</Text>
-              </TouchableOpacity>
             </View>
           </View>
         )}
@@ -1538,9 +1589,6 @@ export default function App() {
                   {filteredWardrobeItems.length} of {allItems.length} items
                 </Text>
               </View>
-              <TouchableOpacity onPress={() => loadDashboardData()} style={[styles.smallBtn, isDark && styles.toggleBtnDark]}>
-                <Text style={[styles.smallBtnText, isDark && styles.textDark]}>↻ Sync</Text>
-              </TouchableOpacity>
             </View>
 
             {/* Search Input */}
@@ -1573,7 +1621,7 @@ export default function App() {
                         selected && styles.filterPillTextActive
                       ]}
                     >
-                      {cat.charAt(0).toUpperCase() + cat.slice(1)}
+                      {formatCategoryLabel(cat)}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -1598,19 +1646,31 @@ export default function App() {
                       onPress={() => setSelectedItem(item)}
                     >
                       <View style={styles.itemCardTopRow}>
-                        <Text style={styles.itemCategoryTag}>{item.category.toUpperCase()}</Text>
+                        <Text style={styles.itemCategoryTag}>{formatCategoryLabel(item.category).toUpperCase()}</Text>
                         <View style={[styles.statusDot, { backgroundColor: isDirty ? '#ef4444' : '#10b981' }]} />
                       </View>
 
                       {item.thumbnailUrl || item.imageUrl ? (
-                        <Image
-                          source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
-                          style={styles.itemImage}
-                          resizeMode="contain"
-                        />
+                        <TouchableOpacity
+                          activeOpacity={0.75}
+                          onPress={() =>
+                            setLightboxImage({
+                              uri: `${cleanBase}${item.imageUrl || item.thumbnailUrl}`,
+                              title: item.name
+                            })
+                          }
+                        >
+                          <Image
+                            source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
+                            style={styles.itemImage}
+                            resizeMode="contain"
+                          />
+                        </TouchableOpacity>
                       ) : (
                         <View style={[styles.itemPlaceholder, isDark && styles.itemPlaceholderDark]}>
-                          <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>{item.category}</Text>
+                          <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>
+                            {formatCategoryLabel(item.category)}
+                          </Text>
                         </View>
                       )}
 
@@ -1689,26 +1749,36 @@ export default function App() {
 
                     {/* Thumbnails strip */}
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: 14 }}>
-                      {outfit.items?.map((item) => (
-                        <View key={item.id} style={[styles.miniItemCard, isDark && styles.itemBoxDark]}>
-                          {item.thumbnailUrl || item.imageUrl ? (
-                            <Image
-                              source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
-                              style={styles.miniItemImage}
-                              resizeMode="contain"
-                            />
-                          ) : (
-                            <View style={[styles.miniItemPlaceholder, isDark && styles.itemPlaceholderDark]}>
-                              <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>
-                                {item.category.slice(0, 3)}
-                              </Text>
-                            </View>
-                          )}
-                          <Text style={[styles.miniItemName, isDark && styles.textDark]} numberOfLines={1}>
-                            {item.name}
-                          </Text>
-                        </View>
-                      ))}
+                      {outfit.items?.map((item) => {
+                        const imgPath = item.imageUrl || item.thumbnailUrl;
+                        return (
+                          <TouchableOpacity
+                            key={item.id}
+                            activeOpacity={imgPath ? 0.75 : 1}
+                            onPress={() => {
+                              if (imgPath) setLightboxImage({ uri: `${cleanBase}${imgPath}`, title: item.name });
+                            }}
+                            style={[styles.miniItemCard, isDark && styles.itemBoxDark]}
+                          >
+                            {item.thumbnailUrl || item.imageUrl ? (
+                              <Image
+                                source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
+                                style={styles.miniItemImage}
+                                resizeMode="contain"
+                              />
+                            ) : (
+                              <View style={[styles.miniItemPlaceholder, isDark && styles.itemPlaceholderDark]}>
+                                <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>
+                                  {formatCategoryLabel(item.category).slice(0, 4)}
+                                </Text>
+                              </View>
+                            )}
+                            <Text style={[styles.miniItemName, isDark && styles.textDark]} numberOfLines={1}>
+                              {item.name}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
                     </ScrollView>
 
                     {/* Quick actions */}
@@ -1773,15 +1843,25 @@ export default function App() {
                 <View key={item.id} style={[styles.laundryRow, isDark && styles.cardDark]}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
                     {item.thumbnailUrl || item.imageUrl ? (
-                      <Image
-                        source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
-                        style={styles.laundryThumb}
-                        resizeMode="contain"
-                      />
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        onPress={() =>
+                          setLightboxImage({
+                            uri: `${cleanBase}${item.imageUrl || item.thumbnailUrl}`,
+                            title: item.name
+                          })
+                        }
+                      >
+                        <Image
+                          source={{ uri: `${cleanBase}${item.thumbnailUrl || item.imageUrl}` }}
+                          style={styles.laundryThumb}
+                          resizeMode="contain"
+                        />
+                      </TouchableOpacity>
                     ) : (
                       <View style={[styles.laundryThumbPlaceholder, isDark && styles.itemPlaceholderDark]}>
                         <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>
-                          {item.category.slice(0, 3)}
+                          {formatCategoryLabel(item.category).slice(0, 4)}
                         </Text>
                       </View>
                     )}
@@ -1791,7 +1871,7 @@ export default function App() {
                         {item.name}
                       </Text>
                       <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
-                        {item.category.toUpperCase()} • {item.wearsSinceWash}/{item.maxWearsBeforeWash} wears
+                        {formatCategoryLabel(item.category)} • {item.wearsSinceWash}/{item.maxWearsBeforeWash} wears
                       </Text>
                     </View>
                   </View>
@@ -1806,6 +1886,160 @@ export default function App() {
                 </View>
               ))
             )}
+          </View>
+        )}
+
+        {/* ======================== TAB 5: SETTINGS ======================== */}
+        {activeTab === 'settings' && (
+          <View style={{ gap: 14 }}>
+            <View style={styles.sectionHeaderRow}>
+              <View>
+                <Text style={[styles.sectionTitle, isDark && styles.textDark]}>Settings</Text>
+                <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                  Preferences, sync controls, and account
+                </Text>
+              </View>
+            </View>
+
+            {/* Preferences Card */}
+            <View style={[styles.outfitCard, isDark && styles.cardDark, { gap: 16 }]}>
+              {/* Temperature Unit */}
+              <View style={styles.settingsRow}>
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={[styles.settingsLabel, isDark && styles.textDark]}>Temperature Format</Text>
+                  <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>Fahrenheit (°F) or Celsius (°C)</Text>
+                </View>
+                <View style={[styles.segmentedControl, isDark && styles.itemBoxDark]}>
+                  <TouchableOpacity
+                    style={[styles.segmentedBtn, tempUnit === 'F' && styles.segmentedBtnActive]}
+                    onPress={() => handleSetTempUnit('F')}
+                  >
+                    <Text style={[styles.segmentedText, isDark && styles.subtextDark, tempUnit === 'F' && styles.segmentedTextActive]}>
+                      °F
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.segmentedBtn, tempUnit === 'C' && styles.segmentedBtnActive]}
+                    onPress={() => handleSetTempUnit('C')}
+                  >
+                    <Text style={[styles.segmentedText, isDark && styles.subtextDark, tempUnit === 'C' && styles.segmentedTextActive]}>
+                      °C
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <View style={[styles.settingsDivider, isDark && { backgroundColor: '#292524' }]} />
+
+              {/* Theme */}
+              <View style={styles.settingsRow}>
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={[styles.settingsLabel, isDark && styles.textDark]}>Appearance</Text>
+                  <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>Light or Dark mode</Text>
+                </View>
+                <View style={[styles.segmentedControl, isDark && styles.itemBoxDark]}>
+                  <TouchableOpacity
+                    style={[styles.segmentedBtn, theme === 'light' && styles.segmentedBtnActive]}
+                    onPress={() => handleSetTheme('light')}
+                  >
+                    <Text style={[styles.segmentedText, isDark && styles.subtextDark, theme === 'light' && styles.segmentedTextActive]}>
+                      ☀️ Light
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.segmentedBtn, theme === 'dark' && styles.segmentedBtnActive]}
+                    onPress={() => handleSetTheme('dark')}
+                  >
+                    <Text style={[styles.segmentedText, isDark && styles.subtextDark, theme === 'dark' && styles.segmentedTextActive]}>
+                      🌙 Dark
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <View style={[styles.settingsDivider, isDark && { backgroundColor: '#292524' }]} />
+
+              {/* Pull Down to Sync toggle */}
+              <View style={styles.settingsRow}>
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={[styles.settingsLabel, isDark && styles.textDark]}>Pull Down to Sync</Text>
+                  <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                    Drag down on any tab to refresh from server
+                  </Text>
+                </View>
+                <Switch
+                  value={pullToRefreshEnabled}
+                  onValueChange={handleTogglePullToRefresh}
+                  trackColor={{ false: '#d6d3d1', true: '#f59e0b' }}
+                  thumbColor={pullToRefreshEnabled ? '#fff' : '#f5f5f4'}
+                />
+              </View>
+
+              <View style={[styles.settingsDivider, isDark && { backgroundColor: '#292524' }]} />
+
+              {/* Offline Forecast Days */}
+              <View style={styles.settingsRow}>
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={[styles.settingsLabel, isDark && styles.textDark]}>Offline Outfit Forecast</Text>
+                  <Text style={[styles.sectionSub, isDark && styles.subtextDark]}>
+                    Caches {forecastDays} upcoming day{forecastDays === 1 ? '' : 's'} for travel
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={[styles.smallBtn, isDark && styles.toggleBtnDark]}
+                  onPress={() => {
+                    setCustomDaysInput(String(forecastDays));
+                    setIsDaysModalVisible(true);
+                  }}
+                >
+                  <Text style={[styles.smallBtnText, isDark && styles.textDark]}>📅 {forecastDays}d ▾</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Sync & Account Actions Card */}
+            <View style={[styles.outfitCard, isDark && styles.cardDark, { gap: 10 }]}>
+              <Text style={[styles.sectionSub, isDark && styles.subtextDark, { marginBottom: 4 }]}>
+                {lastSyncedAt
+                  ? `Last synced: ${new Date(lastSyncedAt).toLocaleString()}`
+                  : 'Not synced yet'}
+              </Text>
+
+              <TouchableOpacity
+                style={styles.confirmButton}
+                onPress={() => loadDashboardData(undefined, undefined, forecastDays, false)}
+                disabled={isLoading}
+              >
+                <Text style={styles.confirmButtonText}>
+                  {isLoading ? 'Syncing...' : '↻ Sync Now'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.swapButton, isDark && { backgroundColor: '#292524', borderColor: '#3b3533' }]}
+                onPress={() => {
+                  setChangePwError(null);
+                  setCurrentPassword('');
+                  setNewPassword('');
+                  setConfirmNewPassword('');
+                  setIsChangePwVisible(true);
+                }}
+              >
+                <Text style={[styles.swapButtonText, isDark && styles.textDark]}>🔑 Reset / Change Password</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.swapButton, { borderColor: '#fecaca', backgroundColor: isDark ? '#2a1515' : '#fef2f2' }]}
+                onPress={() => {
+                  Alert.alert('Disconnect', 'Do you want to disconnect and switch servers?', [
+                    { text: 'Cancel', style: 'cancel' },
+                    { text: 'Disconnect', style: 'destructive', onPress: handleLogout }
+                  ]);
+                }}
+              >
+                <Text style={{ color: '#ef4444', fontSize: 13, fontWeight: '700' }}>🚪 Change Server / Disconnect</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         )}
       </ScrollView>
@@ -1872,14 +2106,30 @@ export default function App() {
                 <ScrollView style={{ paddingVertical: 14 }}>
                   <View style={{ alignItems: 'center', marginBottom: 16 }}>
                     {selectedItem.imageUrl || selectedItem.thumbnailUrl ? (
-                      <Image
-                        source={{ uri: `${cleanBase}${selectedItem.imageUrl || selectedItem.thumbnailUrl}` }}
-                        style={{ width: 160, height: 160, borderRadius: 16 }}
-                        resizeMode="contain"
-                      />
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() =>
+                          setLightboxImage({
+                            uri: `${cleanBase}${selectedItem.imageUrl || selectedItem.thumbnailUrl}`,
+                            title: selectedItem.name
+                          })
+                        }
+                        style={{ alignItems: 'center' }}
+                      >
+                        <Image
+                          source={{ uri: `${cleanBase}${selectedItem.imageUrl || selectedItem.thumbnailUrl}` }}
+                          style={{ width: 170, height: 170, borderRadius: 16 }}
+                          resizeMode="contain"
+                        />
+                        <Text style={[styles.sectionSub, isDark && styles.subtextDark, { marginTop: 4 }]}>
+                          🔍 Tap photo to enlarge
+                        </Text>
+                      </TouchableOpacity>
                     ) : (
                       <View style={[styles.itemPlaceholder, { width: 120, height: 120 }, isDark && styles.itemPlaceholderDark]}>
-                        <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>{selectedItem.category}</Text>
+                        <Text style={[styles.placeholderText, isDark && styles.subtextDark]}>
+                          {formatCategoryLabel(selectedItem.category)}
+                        </Text>
                       </View>
                     )}
                   </View>
@@ -1887,7 +2137,9 @@ export default function App() {
                   <View style={[styles.detailStatsRow, isDark && styles.itemBoxDark]}>
                     <View style={{ alignItems: 'center', flex: 1 }}>
                       <Text style={[styles.detailStatLabel, isDark && styles.subtextDark]}>CATEGORY</Text>
-                      <Text style={[styles.detailStatValue, isDark && styles.textDark]}>{selectedItem.category}</Text>
+                      <Text style={[styles.detailStatValue, isDark && styles.textDark]}>
+                        {formatCategoryLabel(selectedItem.category)}
+                      </Text>
                     </View>
                     <View style={{ alignItems: 'center', flex: 1 }}>
                       <Text style={[styles.detailStatLabel, isDark && styles.subtextDark]}>WEARS</Text>
@@ -2262,6 +2514,36 @@ export default function App() {
             </ScrollView>
           </View>
         </View>
+      </Modal>
+      {/* ======================== MODAL: FULLSCREEN IMAGE LIGHTBOX ======================== */}
+      <Modal
+        visible={lightboxImage !== null}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => setLightboxImage(null)}
+      >
+        <TouchableOpacity
+          activeOpacity={1}
+          onPress={() => setLightboxImage(null)}
+          style={styles.lightboxOverlay}
+        >
+          <TouchableOpacity
+            onPress={() => setLightboxImage(null)}
+            style={styles.lightboxCloseBtn}
+          >
+            <Text style={styles.lightboxCloseText}>✕ Close</Text>
+          </TouchableOpacity>
+          {lightboxImage && (
+            <View style={styles.lightboxContent}>
+              <Image
+                source={{ uri: lightboxImage.uri }}
+                style={styles.lightboxImg}
+                resizeMode="contain"
+              />
+              <Text style={styles.lightboxTitle}>{lightboxImage.title}</Text>
+            </View>
+          )}
+        </TouchableOpacity>
       </Modal>
     </SafeAreaView>
   );
@@ -3114,5 +3396,82 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#44403c',
     flexShrink: 1
+  },
+  settingsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between'
+  },
+  settingsLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#1c1917'
+  },
+  settingsDivider: {
+    height: 1,
+    backgroundColor: '#f5f5f4'
+  },
+  segmentedControl: {
+    flexDirection: 'row',
+    backgroundColor: '#f5f5f4',
+    borderRadius: 12,
+    padding: 3,
+    borderWidth: 1,
+    borderColor: '#e7e5e4'
+  },
+  segmentedBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 9
+  },
+  segmentedBtnActive: {
+    backgroundColor: '#d97706'
+  },
+  segmentedText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#57534e'
+  },
+  segmentedTextActive: {
+    color: '#fff'
+  },
+  lightboxOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(12, 10, 9, 0.94)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20
+  },
+  lightboxCloseBtn: {
+    position: 'absolute',
+    top: 48,
+    right: 20,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 20,
+    zIndex: 10
+  },
+  lightboxCloseText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: 'bold'
+  },
+  lightboxContent: {
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  lightboxImg: {
+    width: '100%',
+    height: 440,
+    borderRadius: 16
+  },
+  lightboxTitle: {
+    color: '#fafaf9',
+    fontSize: 15,
+    fontWeight: '600',
+    marginTop: 14,
+    textAlign: 'center'
   }
 });

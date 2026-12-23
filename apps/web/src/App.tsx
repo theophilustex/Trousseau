@@ -7,6 +7,7 @@ import {
   type WeatherForecast,
   type OutfitRecommendation,
   type CreateClothingItemInput,
+  type UpdateClothingItemInput,
   type CreateOutfitInput
 } from '@trousseau/shared';
 import { ApiClient } from './api/client.js';
@@ -17,6 +18,7 @@ import { OutfitBuilder } from './components/OutfitBuilder.js';
 import { LaundryManager } from './components/LaundryManager.js';
 import { StyleCalendar } from './components/StyleCalendar.js';
 import { PackingPlanner } from './components/PackingPlanner.js';
+import { SettingsPage } from './components/SettingsPage.js';
 import { SocialFeedbackModal } from './components/SocialFeedbackModal.js';
 import { BackupModal } from './components/BackupModal.js';
 import { AuthModal } from './components/AuthModal.js';
@@ -55,7 +57,7 @@ export const App: React.FC = () => {
       const saved = localStorage.getItem('trousseau_temp_unit');
       if (saved === 'C' || saved === 'F') return saved;
     }
-    return 'C';
+    return 'F';
   });
 
   useEffect(() => {
@@ -149,6 +151,25 @@ export const App: React.FC = () => {
       hasTransparentBg
     });
 
+    await loadAllData();
+  };
+
+  const handleUpdateItem = async (
+    id: string,
+    input: UpdateClothingItemInput,
+    file?: File,
+    removeBg?: boolean
+  ) => {
+    const payload: UpdateClothingItemInput = { ...input };
+
+    if (file) {
+      const uploadRes = await ApiClient.uploadPhoto(file, removeBg);
+      payload.imageUrl = uploadRes.imageUrl;
+      payload.thumbnailUrl = uploadRes.thumbnailUrl;
+      payload.hasTransparentBg = uploadRes.hasTransparentBg;
+    }
+
+    await ApiClient.updateItem(id, payload);
     await loadAllData();
   };
 
@@ -278,12 +299,7 @@ export const App: React.FC = () => {
         user={user}
         weather={weather}
         laundryCount={dirtyCount}
-        theme={theme}
-        onToggleTheme={toggleTheme}
         tempUnit={tempUnit}
-        onToggleTempUnit={toggleTempUnit}
-        onOpenBackup={() => setIsBackupOpen(true)}
-        onOpenChangePassword={() => setIsChangePasswordOpen(true)}
         onLogout={handleLogout}
       />
 
@@ -326,6 +342,7 @@ export const App: React.FC = () => {
             items={items}
             tempUnit={tempUnit}
             onAddItem={handleAddItem}
+            onUpdateItem={handleUpdateItem}
             onDeleteItem={handleDeleteItem}
             onWashItem={handleWashItem}
             onRefresh={loadAllData}
@@ -352,6 +369,20 @@ export const App: React.FC = () => {
 
         {currentTab === 'admin' && user.isAdmin && (
           <AdminPanel currentUser={user} />
+        )}
+
+        {currentTab === 'settings' && (
+          <SettingsPage
+            user={user}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            tempUnit={tempUnit}
+            onToggleTempUnit={toggleTempUnit}
+            onOpenBackup={() => setIsBackupOpen(true)}
+            onOpenChangePassword={() => setIsChangePasswordOpen(true)}
+            onGoToAdmin={user.isAdmin ? () => setCurrentTab('admin') : undefined}
+            onLogout={handleLogout}
+          />
         )}
       </main>
 

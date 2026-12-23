@@ -11,9 +11,18 @@ export const ClothingCategories = [
   'footwear',
   'accessories',
   'one_piece',
+  'two_piece',
   'undergarments'
 ] as const;
 export type ClothingCategory = typeof ClothingCategories[number];
+
+export function formatCategoryLabel(category: string): string {
+  if (!category) return '';
+  return category
+    .split('_')
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .join(' ');
+}
 
 export const Occasions = [
   'casual',
@@ -64,7 +73,7 @@ export function celsiusToFahrenheit(celsius: number): number {
   return Math.round((celsius * 9) / 5 + 32);
 }
 
-export function formatTemp(tempC: number | null | undefined, unit: TemperatureUnit = 'C'): string {
+export function formatTemp(tempC: number | null | undefined, unit: TemperatureUnit = 'F'): string {
   if (tempC === null || tempC === undefined) return '--';
   if (unit === 'F') {
     return `${celsiusToFahrenheit(tempC)}°F`;
@@ -87,6 +96,7 @@ export const DEFAULT_MAX_WEARS: Record<ClothingCategory, number> = {
   footwear: 30,
   accessories: 20,
   one_piece: 2,
+  two_piece: 2,
   undergarments: 1
 };
 

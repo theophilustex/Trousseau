@@ -22,8 +22,9 @@ import type {
   Outfit,
   TemperatureUnit
 } from '@trousseau/shared';
-import { formatTemp, celsiusToFahrenheit } from '@trousseau/shared';
+import { formatTemp, celsiusToFahrenheit, formatCategoryLabel } from '@trousseau/shared';
 import { MorningBriefingModal } from './MorningBriefingModal.js';
+import { ImageLightbox } from './ImageLightbox.js';
 
 const EVENT_TAG_PRESETS = ['Work', 'Date Night', 'Casual', 'Formal', 'Gym', 'Party', 'Travel'];
 
@@ -72,6 +73,7 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
   const [confirmTargetSlot, setConfirmTargetSlot] = useState<DailyOutfitSlot | null>(null);
   const [showAddOutfitModal, setShowAddOutfitModal] = useState(false);
   const [isBriefingOpen, setIsBriefingOpen] = useState(false);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
 
   // Wear log context state
   const [eventTag, setEventTag] = useState('Casual');
@@ -354,7 +356,15 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
                       key={item.id}
                       className="bg-stone-50 dark:bg-stone-800/60 rounded-2xl p-3 border border-stone-200 dark:border-stone-700 flex flex-col justify-between group hover:border-stone-300 dark:hover:border-stone-600 transition-all"
                     >
-                      <div className="w-full aspect-square rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 overflow-hidden flex items-center justify-center mb-3">
+                      <div
+                        onClick={() => {
+                          const src = item.imageUrl || item.thumbnailUrl;
+                          if (src) setLightbox({ src, alt: item.name });
+                        }}
+                        className={`w-full aspect-square rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 overflow-hidden flex items-center justify-center mb-3 ${
+                          item.imageUrl || item.thumbnailUrl ? 'cursor-zoom-in' : ''
+                        }`}
+                      >
                         {item.thumbnailUrl || item.imageUrl ? (
                           <img
                             src={item.thumbnailUrl || item.imageUrl || ''}
@@ -370,7 +380,7 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
 
                       <div>
                         <span className="text-[10px] uppercase font-bold text-stone-400 dark:text-stone-500 tracking-wider">
-                          {item.category}
+                          {formatCategoryLabel(item.category)}
                         </span>
                         <h4 className="font-semibold text-stone-900 dark:text-stone-100 text-sm truncate">{item.name}</h4>
                         {item.brand && <p className="text-xs text-stone-500 dark:text-stone-400 truncate">{item.brand}</p>}
@@ -517,8 +527,14 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
 
       {/* Outfit Swapper Modal */}
       {swapTargetLogId !== undefined && (
-        <div className="fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[85vh] flex flex-col border border-stone-200 dark:border-stone-800">
+        <div
+          onClick={() => setSwapTargetLogId(undefined)}
+          className="fixed inset-0 !mt-0 z-50 bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-stone-900 rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[85vh] flex flex-col border border-stone-200 dark:border-stone-800"
+          >
             <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
               <h3 className="text-lg font-bold font-serif text-stone-900 dark:text-stone-100">Choose a Different Outfit</h3>
               <button
@@ -553,8 +569,14 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
 
       {/* Add Additional Outfit for Another Event Modal */}
       {showAddOutfitModal && (
-        <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[88vh] flex flex-col border border-stone-200 dark:border-stone-800">
+        <div
+          onClick={() => setShowAddOutfitModal(false)}
+          className="fixed inset-0 !mt-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-stone-900 rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[88vh] flex flex-col border border-stone-200 dark:border-stone-800"
+          >
             <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
@@ -643,8 +665,14 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
 
       {/* Confirm Wear & Event Tag / Selfie Modal */}
       {confirmTargetSlot?.outfit && (
-        <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl border border-stone-200 dark:border-stone-800 my-8">
+        <div
+          onClick={() => setConfirmTargetSlot(null)}
+          className="fixed inset-0 !mt-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-stone-900 rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-2xl border border-stone-200 dark:border-stone-800"
+          >
             <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
@@ -747,6 +775,12 @@ export const TodayPlanner: React.FC<TodayPlannerProps> = ({
         tempUnit={tempUnit}
         onWearOutfit={(outfitId) => handleSwap(outfitId, todayLogs[0]?.id ?? null)}
         onGoToLaundry={onGoToLaundry}
+      />
+
+      <ImageLightbox
+        src={lightbox?.src || null}
+        alt={lightbox?.alt}
+        onClose={() => setLightbox(null)}
       />
     </div>
   );

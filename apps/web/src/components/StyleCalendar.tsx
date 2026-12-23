@@ -387,8 +387,14 @@ export const StyleCalendar: React.FC<StyleCalendarProps> = ({
 
       {/* Day Detail / Edit Modal */}
       {selectedDayStr && (
-        <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-lg w-full p-6 sm:p-7 space-y-5 shadow-2xl border border-stone-200 dark:border-stone-800 my-8 transition-colors">
+        <div
+          onClick={closeDayDrawer}
+          className="fixed inset-0 !mt-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-stone-900 rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 sm:p-7 space-y-5 shadow-2xl border border-stone-200 dark:border-stone-800 transition-colors"
+          >
             {/* Header */}
             <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
               <div>

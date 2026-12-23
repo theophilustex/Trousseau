@@ -13,8 +13,9 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import type { DailyBriefing, TemperatureUnit } from '@trousseau/shared';
-import { formatTemp } from '@trousseau/shared';
+import { formatTemp, formatCategoryLabel } from '@trousseau/shared';
 import { ApiClient } from '../api/client.js';
+import { ImageLightbox } from './ImageLightbox.js';
 
 interface MorningBriefingModalProps {
   isOpen: boolean;
@@ -35,12 +36,22 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       loadBriefing();
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !lightbox) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, lightbox, onClose]);
 
   const loadBriefing = async () => {
     setLoading(true);
@@ -69,10 +80,16 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-2xl w-full p-6 sm:p-8 space-y-6 shadow-2xl border border-stone-200 dark:border-stone-800 my-8 transition-colors">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-4">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 !mt-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white dark:bg-stone-900 rounded-3xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-stone-200 dark:border-stone-800 transition-colors"
+      >
+        {/* Sticky Header */}
+        <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 px-6 py-4 sm:px-8 sm:py-5 flex-shrink-0">
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-amber-500 to-amber-300 dark:from-amber-600 dark:to-amber-400 flex items-center justify-center text-white shadow-md shadow-amber-500/20">
               <Sun className="w-5 h-5 text-stone-950" />
@@ -88,11 +105,15 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
           </div>
           <button
             onClick={onClose}
+            aria-label="Close briefing"
             className="p-2 text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 rounded-xl hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Scrollable Body */}
+        <div className="overflow-y-auto flex-1 px-6 py-5 sm:px-8 sm:py-6">
 
         {loading ? (
           <div className="py-16 flex flex-col items-center justify-center space-y-3">
@@ -198,12 +219,20 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
                       key={item.id}
                       className="bg-stone-50 dark:bg-stone-800/60 rounded-xl p-2 border border-stone-200 dark:border-stone-700 text-center"
                     >
-                      <div className="w-full aspect-square rounded-lg bg-white dark:bg-stone-900 overflow-hidden mb-1 flex items-center justify-center">
+                      <div
+                        onClick={() => {
+                          const src = item.imageUrl || item.thumbnailUrl;
+                          if (src) setLightbox({ src, alt: item.name });
+                        }}
+                        className={`w-full aspect-square rounded-lg bg-white dark:bg-stone-900 overflow-hidden mb-1 flex items-center justify-center ${
+                          item.imageUrl || item.thumbnailUrl ? 'cursor-zoom-in' : ''
+                        }`}
+                      >
                         {item.thumbnailUrl || item.imageUrl ? (
                           <img
                             src={item.thumbnailUrl || item.imageUrl || ''}
                             alt={item.name}
-                            className="w-full h-full object-contain p-1"
+                            className="w-full h-full object-contain p-1 hover:scale-105 transition-transform"
                           />
                         ) : (
                           <Shirt className="w-5 h-5 text-stone-300 dark:text-stone-600" />
@@ -212,7 +241,7 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
                       <p className="text-[11px] font-semibold text-stone-800 dark:text-stone-200 truncate">
                         {item.name}
                       </p>
-                      <p className="text-[9px] text-stone-400 capitalize">{item.category}</p>
+                      <p className="text-[9px] text-stone-400">{formatCategoryLabel(item.category)}</p>
                     </div>
                   ))}
                 </div>
@@ -289,7 +318,14 @@ export const MorningBriefingModal: React.FC<MorningBriefingModalProps> = ({
             </div>
           </div>
         ) : null}
+        </div>
       </div>
+
+      <ImageLightbox
+        src={lightbox?.src || null}
+        alt={lightbox?.alt}
+        onClose={() => setLightbox(null)}
+      />
     </div>
   );
 };

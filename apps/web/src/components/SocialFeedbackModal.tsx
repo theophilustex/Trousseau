@@ -101,8 +101,14 @@ export const SocialFeedbackModal: React.FC<SocialFeedbackModalProps> = ({
   if (!outfit) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-2xl w-full p-6 space-y-6 shadow-2xl max-h-[90vh] flex flex-col border border-stone-200 dark:border-stone-800">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 !mt-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white dark:bg-stone-900 rounded-3xl max-w-2xl w-full p-6 space-y-6 shadow-2xl max-h-[90vh] flex flex-col border border-stone-200 dark:border-stone-800"
+      >
         {/* Header */}
         <div className="flex justify-between items-start border-b border-stone-100 dark:border-stone-800 pb-3">
           <div>

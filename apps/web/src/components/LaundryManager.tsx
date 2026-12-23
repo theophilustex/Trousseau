@@ -8,6 +8,7 @@ import {
   Shirt
 } from 'lucide-react';
 import type { ClothingItem } from '@trousseau/shared';
+import { ImageLightbox } from './ImageLightbox.js';
 
 interface LaundryManagerProps {
   items: ClothingItem[];
@@ -21,6 +22,7 @@ export const LaundryManager: React.FC<LaundryManagerProps> = ({
   onWashAll
 }) => {
   const [isWashingAll, setIsWashingAll] = useState(false);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
 
   const dirtyItems = items.filter(
     (item) => item.status === 'needs_wash' || item.wearsSinceWash >= item.maxWearsBeforeWash
@@ -72,9 +74,17 @@ export const LaundryManager: React.FC<LaundryManagerProps> = ({
               key={item.id}
               className="bg-white dark:bg-stone-900 rounded-2xl p-4 border border-red-200/80 dark:border-red-900/40 shadow-sm flex items-center space-x-4"
             >
-              <div className="w-16 h-16 rounded-xl bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 overflow-hidden flex items-center justify-center flex-shrink-0">
+              <div
+                onClick={() => {
+                  const src = item.imageUrl || item.thumbnailUrl;
+                  if (src) setLightbox({ src, alt: item.name });
+                }}
+                className={`w-16 h-16 rounded-xl bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 overflow-hidden flex items-center justify-center flex-shrink-0 ${
+                  item.imageUrl || item.thumbnailUrl ? 'cursor-zoom-in' : ''
+                }`}
+              >
                 {item.thumbnailUrl || item.imageUrl ? (
-                  <img src={item.thumbnailUrl || item.imageUrl || ''} alt={item.name} className="w-full h-full object-contain" />
+                  <img src={item.thumbnailUrl || item.imageUrl || ''} alt={item.name} className="w-full h-full object-contain hover:scale-105 transition-transform" />
                 ) : (
                   <Shirt className="w-6 h-6 text-stone-300 dark:text-stone-600" />
                 )}
@@ -111,6 +121,12 @@ export const LaundryManager: React.FC<LaundryManagerProps> = ({
           </p>
         </div>
       )}
+
+      <ImageLightbox
+        src={lightbox?.src || null}
+        alt={lightbox?.alt}
+        onClose={() => setLightbox(null)}
+      />
     </div>
   );
 };

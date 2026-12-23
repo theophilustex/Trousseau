@@ -14,24 +14,29 @@ import {
   TrendingDown,
   DollarSign,
   Award,
-  PieChart
+  PieChart,
+  Pencil,
+  ZoomIn
 } from 'lucide-react';
 import {
   type ClothingItem,
   type ClothingCategory,
   type CreateClothingItemInput,
+  type UpdateClothingItemInput,
   type TemperatureUnit,
   type WardrobeEconomics,
   ClothingCategories,
   DEFAULT_MAX_WEARS,
-  formatTemp
+  formatCategoryLabel
 } from '@trousseau/shared';
 import { ApiClient } from '../api/client.js';
+import { ImageLightbox } from './ImageLightbox.js';
 
 interface WardrobeCatalogProps {
   items: ClothingItem[];
   tempUnit?: TemperatureUnit;
   onAddItem: (input: CreateClothingItemInput, file?: File, removeBg?: boolean) => Promise<void>;
+  onUpdateItem: (id: string, input: UpdateClothingItemInput, file?: File, removeBg?: boolean) => Promise<void>;
   onDeleteItem: (id: string) => Promise<void>;
   onWashItem: (id: string) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -39,8 +44,9 @@ interface WardrobeCatalogProps {
 
 export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
   items,
-  tempUnit = 'C',
+  tempUnit = 'F',
   onAddItem,
+  onUpdateItem,
   onDeleteItem,
   onWashItem
 }) => {
@@ -48,7 +54,9 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<ClothingItem | null>(null);
   const [activeItemDetail, setActiveItemDetail] = useState<ClothingItem | null>(null);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
 
   // Form states for adding item
   const [name, setName] = useState('');
@@ -146,40 +154,77 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
     }
   };
 
+  const resetForm = () => {
+    setEditingItem(null);
+    setName('');
+    setCategory('tops');
+    setBrand('');
+    setSize('');
+    setPrice('');
+    setPurchaseDate('');
+    setColors([]);
+    setTags([]);
+    setTagInput('');
+    setMaxWears(DEFAULT_MAX_WEARS['tops']);
+    setRainFriendly(false);
+    setSelectedFile(null);
+    setPreviewUrl(null);
+    setRemoveBackground(false);
+  };
+
+  const openAddModal = () => {
+    resetForm();
+    setIsAddModalOpen(true);
+  };
+
+  const openEditModal = (item: ClothingItem) => {
+    setEditingItem(item);
+    setName(item.name);
+    setCategory(item.category);
+    setBrand(item.brand || '');
+    setSize(item.size || '');
+    setPrice(item.price !== null && item.price !== undefined ? String(item.price) : '');
+    setPurchaseDate(item.purchaseDate || '');
+    setColors(item.colors || []);
+    setTags(item.tags || []);
+    setTagInput('');
+    setMaxWears(item.maxWearsBeforeWash);
+    setRainFriendly(Boolean(item.rainFriendly));
+    setSelectedFile(null);
+    setPreviewUrl(item.imageUrl || item.thumbnailUrl || null);
+    setRemoveBackground(false);
+    setActiveItemDetail(null);
+    setIsAddModalOpen(true);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
 
     setIsSubmitting(true);
     try {
-      await onAddItem(
-        {
-          name: name.trim(),
-          category,
-          brand: brand.trim() || undefined,
-          size: size.trim() || undefined,
-          colors,
-          tags,
-          maxWearsBeforeWash: maxWears,
-          rainFriendly,
-          price: price ? parseFloat(price) : undefined,
-          purchaseDate: purchaseDate.trim() || undefined
-        },
-        selectedFile || undefined,
-        removeBackground
-      );
+      const payload = {
+        name: name.trim(),
+        category,
+        brand: brand.trim() || undefined,
+        size: size.trim() || undefined,
+        colors,
+        tags,
+        maxWearsBeforeWash: maxWears,
+        rainFriendly,
+        price: price ? parseFloat(price) : undefined,
+        purchaseDate: purchaseDate.trim() || undefined
+      };
 
-      // Reset form
-      setName('');
-      setBrand('');
-      setSize('');
-      setPrice('');
-      setPurchaseDate('');
-      setColors([]);
-      setTags([]);
-      setSelectedFile(null);
-      setPreviewUrl(null);
-      setRemoveBackground(false);
+      if (editingItem) {
+        await onUpdateItem(editingItem.id, payload, selectedFile || undefined, removeBackground);
+        setFeedback({ type: 'success', message: `"${payload.name}" updated!` });
+      } else {
+        await onAddItem(payload, selectedFile || undefined, removeBackground);
+        setFeedback({ type: 'success', message: `"${payload.name}" added to wardrobe!` });
+      }
+
+      resetForm();
       setIsAddModalOpen(false);
     } finally {
       setIsSubmitting(false);
@@ -241,7 +286,7 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
           </button>
 
           <button
-            onClick={() => setIsAddModalOpen(true)}
+            onClick={openAddModal}
             className="flex items-center justify-center space-x-2 px-5 py-2.5 bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white text-white dark:text-stone-950 rounded-xl text-sm font-medium shadow-sm transition-all"
           >
             <Plus className="w-4 h-4" />
@@ -318,13 +363,13 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
               <button
                 key={cat}
                 onClick={() => setSelectedCategory(cat)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap capitalize transition-colors ${
+                className={`px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
                   selectedCategory === cat
                     ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700 font-bold'
                     : 'bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300 hover:bg-stone-200 dark:hover:bg-stone-700'
                 }`}
               >
-                {cat.replace('_', ' ')} ({count})
+                {formatCategoryLabel(cat)} ({count})
               </button>
             );
           })}
@@ -343,7 +388,18 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                 className="bg-white dark:bg-stone-900 rounded-2xl p-3 border border-stone-200 dark:border-stone-800 hover:border-amber-400 hover:shadow-md cursor-pointer transition-all flex flex-col justify-between group"
               >
                 {/* Photo container */}
-                <div className="relative w-full aspect-square rounded-xl bg-stone-50 dark:bg-stone-800 border border-stone-100 dark:border-stone-800 overflow-hidden flex items-center justify-center mb-3">
+                <div
+                  onClick={(e) => {
+                    const src = item.imageUrl || item.thumbnailUrl;
+                    if (src) {
+                      e.stopPropagation();
+                      setLightbox({ src, alt: item.name });
+                    }
+                  }}
+                  className={`relative w-full aspect-square rounded-xl bg-stone-50 dark:bg-stone-800 border border-stone-100 dark:border-stone-800 overflow-hidden flex items-center justify-center mb-3 ${
+                    item.imageUrl || item.thumbnailUrl ? 'cursor-zoom-in' : ''
+                  }`}
+                >
                   {item.thumbnailUrl || item.imageUrl ? (
                     <img
                       src={item.thumbnailUrl || item.imageUrl || ''}
@@ -378,7 +434,7 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                 {/* Details */}
                 <div>
                   <span className="text-[10px] uppercase font-bold text-stone-400 dark:text-stone-500 tracking-wider">
-                    {item.category}
+                    {formatCategoryLabel(item.category)}
                   </span>
                   <h4 className="font-semibold text-stone-900 dark:text-stone-100 text-sm truncate">{item.name}</h4>
                   <div className="flex items-center justify-between text-xs">
@@ -406,6 +462,14 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                     </div>
 
                     <div className="flex items-center space-x-1" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(item)}
+                        title="Edit Item"
+                        className="p-1 text-stone-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/60 rounded-md transition-colors"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
                       {isDirty && (
                         <button
                           type="button"
@@ -442,12 +506,18 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
 
       {/* Item Detail Modal */}
       {activeItemDetail && (
-        <div className="fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl border border-stone-200 dark:border-stone-800">
+        <div
+          onClick={() => setActiveItemDetail(null)}
+          className="fixed inset-0 !mt-0 z-50 bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-stone-900 rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-2xl border border-stone-200 dark:border-stone-800"
+          >
             <div className="flex justify-between items-start border-b border-stone-100 dark:border-stone-800 pb-3">
               <div>
                 <span className="text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-                  {activeItemDetail.category}
+                  {formatCategoryLabel(activeItemDetail.category)}
                 </span>
                 <h3 className="text-xl font-bold font-serif text-stone-900 dark:text-stone-100">{activeItemDetail.name}</h3>
                 {activeItemDetail.brand && <p className="text-xs text-stone-500 dark:text-stone-400">{activeItemDetail.brand}</p>}
@@ -460,14 +530,28 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
               </button>
             </div>
 
-            {/* Image Preview */}
-            <div className="w-full h-56 rounded-2xl bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 overflow-hidden flex items-center justify-center">
-              {activeItemDetail.imageUrl ? (
-                <img
-                  src={activeItemDetail.imageUrl}
-                  alt={activeItemDetail.name}
-                  className="w-full h-full object-contain p-2"
-                />
+            {/* Image Preview (click to enlarge) */}
+            <div
+              onClick={() => {
+                const src = activeItemDetail.imageUrl || activeItemDetail.thumbnailUrl;
+                if (src) setLightbox({ src, alt: activeItemDetail.name });
+              }}
+              className={`relative w-full h-56 rounded-2xl bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 overflow-hidden flex items-center justify-center ${
+                activeItemDetail.imageUrl || activeItemDetail.thumbnailUrl ? 'cursor-zoom-in group' : ''
+              }`}
+            >
+              {activeItemDetail.imageUrl || activeItemDetail.thumbnailUrl ? (
+                <>
+                  <img
+                    src={activeItemDetail.imageUrl || activeItemDetail.thumbnailUrl || ''}
+                    alt={activeItemDetail.name}
+                    className="w-full h-full object-contain p-2 group-hover:scale-105 transition-transform"
+                  />
+                  <span className="absolute bottom-2 right-2 flex items-center space-x-1 text-[10px] font-medium bg-stone-900/75 text-white px-2 py-1 rounded-full backdrop-blur-xs">
+                    <ZoomIn className="w-3 h-3" />
+                    <span>Click to enlarge</span>
+                  </span>
+                </>
               ) : (
                 <div className="text-stone-300 dark:text-stone-500 text-sm">No photo available</div>
               )}
@@ -518,7 +602,17 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
             </div>
 
             {/* Actions */}
-            <div className="flex space-x-3 pt-2">
+            <div className="flex space-x-2 pt-2">
+              <button
+                type="button"
+                onClick={() => openEditModal(activeItemDetail)}
+                disabled={actionLoading !== null}
+                className="px-4 py-2.5 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 rounded-xl text-xs font-semibold flex items-center justify-center space-x-1.5 border border-stone-200 dark:border-stone-700 transition-colors"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Edit</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => handleWash(activeItemDetail)}
@@ -545,8 +639,14 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
 
       {/* Delete Confirmation Modal */}
       {itemToDelete && (
-        <div className="fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-sm w-full p-6 space-y-4 shadow-2xl border border-stone-200 dark:border-stone-800 text-center">
+        <div
+          onClick={() => setItemToDelete(null)}
+          className="fixed inset-0 !mt-0 z-50 bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-stone-900 rounded-3xl max-w-sm w-full p-6 space-y-4 shadow-2xl border border-stone-200 dark:border-stone-800 text-center"
+          >
             <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-950/60 text-red-600 flex items-center justify-center mx-auto">
               <Trash2 className="w-6 h-6" />
             </div>
@@ -585,14 +685,28 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
         </div>
       )}
 
-      {/* Add Item Modal */}
+      {/* Add / Edit Item Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto border border-stone-200 dark:border-stone-800">
+        <div
+          onClick={() => {
+            setIsAddModalOpen(false);
+            resetForm();
+          }}
+          className="fixed inset-0 !mt-0 z-50 bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-stone-900 rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto border border-stone-200 dark:border-stone-800"
+          >
             <div className="flex justify-between items-center border-b border-stone-100 dark:border-stone-800 pb-3">
-              <h3 className="text-xl font-bold font-serif text-stone-900 dark:text-stone-100">Add Clothing Item</h3>
+              <h3 className="text-xl font-bold font-serif text-stone-900 dark:text-stone-100">
+                {editingItem ? 'Edit Clothing Item' : 'Add Clothing Item'}
+              </h3>
               <button
-                onClick={() => setIsAddModalOpen(false)}
+                onClick={() => {
+                  setIsAddModalOpen(false);
+                  resetForm();
+                }}
                 className="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 font-bold"
               >
                 ✕
@@ -661,11 +775,11 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                   <select
                     value={category}
                     onChange={(e) => handleCategoryChange(e.target.value as ClothingCategory)}
-                    className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-sm text-stone-900 dark:text-stone-100 capitalize focus:outline-none focus:ring-2 focus:ring-stone-900/10 focus:border-stone-900"
+                    className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-stone-900/10 focus:border-stone-900"
                   >
                     {ClothingCategories.map((cat) => (
                       <option key={cat} value={cat}>
-                        {cat.replace('_', ' ')}
+                        {formatCategoryLabel(cat)}
                       </option>
                     ))}
                   </select>
@@ -740,7 +854,7 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                     className="w-24 px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-sm font-mono text-stone-900 dark:text-stone-100"
                   />
                   <span className="text-xs text-stone-500 dark:text-stone-400">
-                    Category default for {category}: {DEFAULT_MAX_WEARS[category]} wears
+                    Category default for {formatCategoryLabel(category)}: {DEFAULT_MAX_WEARS[category]} wears
                   </span>
                 </div>
               </div>
@@ -795,7 +909,10 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
               <div className="flex justify-end space-x-3 pt-4 border-t border-stone-100 dark:border-stone-800">
                 <button
                   type="button"
-                  onClick={() => setIsAddModalOpen(false)}
+                  onClick={() => {
+                    setIsAddModalOpen(false);
+                    resetForm();
+                  }}
                   className="px-4 py-2 text-stone-600 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800 rounded-xl text-sm font-medium"
                 >
                   Cancel
@@ -805,7 +922,11 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                   disabled={isSubmitting}
                   className="px-6 py-2 bg-stone-900 dark:bg-stone-100 hover:bg-stone-800 dark:hover:bg-white text-white dark:text-stone-950 rounded-xl text-sm font-medium disabled:opacity-50"
                 >
-                  {isSubmitting ? 'Saving Item...' : 'Save Clothing Item'}
+                  {isSubmitting
+                    ? 'Saving...'
+                    : editingItem
+                    ? 'Save Changes'
+                    : 'Save Clothing Item'}
                 </button>
               </div>
             </form>
@@ -815,8 +936,14 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
 
       {/* Wardrobe Economics & Declutter Radar Modal */}
       {isEconomicsOpen && (
-        <div className="fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-2xl w-full p-6 space-y-6 shadow-2xl max-h-[90vh] overflow-y-auto border border-stone-200 dark:border-stone-800 animate-in fade-in duration-200">
+        <div
+          onClick={() => setIsEconomicsOpen(false)}
+          className="fixed inset-0 !mt-0 z-50 bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-stone-900 rounded-3xl max-w-2xl w-full p-6 space-y-6 shadow-2xl max-h-[90vh] overflow-y-auto border border-stone-200 dark:border-stone-800 animate-in fade-in duration-200"
+          >
             <div className="flex justify-between items-center border-b border-stone-100 dark:border-stone-800 pb-3">
               <div className="flex items-center space-x-2">
                 <div className="w-8 h-8 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
@@ -956,7 +1083,7 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
                             </div>
                           </div>
                           <span className="text-[10px] uppercase font-bold text-stone-400 bg-stone-200/60 dark:bg-stone-700/60 px-1.5 py-0.5 rounded">
-                            {item.category}
+                            {formatCategoryLabel(item.category)}
                           </span>
                         </div>
                       ))}
@@ -970,6 +1097,12 @@ export const WardrobeCatalog: React.FC<WardrobeCatalogProps> = ({
           </div>
         </div>
       )}
+
+      <ImageLightbox
+        src={lightbox?.src || null}
+        alt={lightbox?.alt}
+        onClose={() => setLightbox(null)}
+      />
     </div>
   );
 };

@@ -16,8 +16,10 @@ import {
   type CreateOutfitInput,
   type Occasion,
   Occasions,
-  Seasons
+  Seasons,
+  formatCategoryLabel
 } from '@trousseau/shared';
+import { ImageLightbox } from './ImageLightbox.js';
 
 interface OutfitBuilderProps {
   outfits: Outfit[];
@@ -35,6 +37,7 @@ export const OutfitBuilder: React.FC<OutfitBuilderProps> = ({
   onOpenSocial
 }) => {
   const [isCreating, setIsCreating] = useState(false);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
   const [name, setName] = useState('');
   const [occasion, setOccasion] = useState<Occasion>('casual');
   const [season, setSeason] = useState('all_season');
@@ -124,12 +127,18 @@ export const OutfitBuilder: React.FC<OutfitBuilderProps> = ({
                   {outfit.items?.slice(0, 6).map((it) => (
                     <div
                       key={it.id}
-                      className="rounded-xl bg-white dark:bg-stone-800 border border-stone-200 dark:border-stone-700 overflow-hidden flex items-center justify-center p-1"
+                      onClick={() => {
+                        const src = it.imageUrl || it.thumbnailUrl;
+                        if (src) setLightbox({ src, alt: it.name });
+                      }}
+                      className={`rounded-xl bg-white dark:bg-stone-800 border border-stone-200 dark:border-stone-700 overflow-hidden flex items-center justify-center p-1 ${
+                        it.imageUrl || it.thumbnailUrl ? 'cursor-zoom-in' : ''
+                      }`}
                     >
                       {it.thumbnailUrl || it.imageUrl ? (
-                        <img src={it.thumbnailUrl || it.imageUrl || ''} alt={it.name} className="w-full h-full object-contain" />
+                        <img src={it.thumbnailUrl || it.imageUrl || ''} alt={it.name} className="w-full h-full object-contain hover:scale-105 transition-transform" />
                       ) : (
-                        <span className="text-[10px] text-stone-400 capitalize">{it.category}</span>
+                        <span className="text-[10px] text-stone-400">{formatCategoryLabel(it.category)}</span>
                       )}
                     </div>
                   ))}
@@ -194,8 +203,14 @@ export const OutfitBuilder: React.FC<OutfitBuilderProps> = ({
 
       {/* Outfit Builder Modal */}
       {isCreating && (
-        <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-4xl w-full p-6 space-y-6 shadow-2xl max-h-[90vh] flex flex-col border border-stone-200 dark:border-stone-800">
+        <div
+          onClick={() => setIsCreating(false)}
+          className="fixed inset-0 !mt-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-stone-900 rounded-3xl max-w-4xl w-full p-6 space-y-6 shadow-2xl max-h-[90vh] flex flex-col border border-stone-200 dark:border-stone-800"
+          >
             <div className="flex justify-between items-center border-b border-stone-100 dark:border-stone-800 pb-3">
               <div>
                 <h3 className="text-xl font-bold font-serif text-stone-900 dark:text-stone-100">Outfit Canvas & Builder</h3>
@@ -346,6 +361,12 @@ export const OutfitBuilder: React.FC<OutfitBuilderProps> = ({
           </div>
         </div>
       )}
+
+      <ImageLightbox
+        src={lightbox?.src || null}
+        alt={lightbox?.alt}
+        onClose={() => setLightbox(null)}
+      />
     </div>
   );
 };

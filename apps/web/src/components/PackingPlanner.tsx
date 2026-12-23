@@ -581,10 +581,14 @@ export const PackingPlanner: React.FC<PackingPlannerProps> = ({
 
       {/* New Trip Modal */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          onClick={() => setShowCreateModal(false)}
+          className="fixed inset-0 !mt-0 z-50 bg-stone-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={handleCreateTrip}
-            className="bg-white dark:bg-stone-900 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-stone-200 dark:border-stone-800"
+            className="bg-white dark:bg-stone-900 rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl border border-stone-200 dark:border-stone-800"
           >
             <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
               <h3 className="text-lg font-bold font-serif text-stone-900 dark:text-stone-100">
