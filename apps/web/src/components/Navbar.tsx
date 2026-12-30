@@ -75,9 +75,11 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="flex items-center justify-between h-16">
           {/* Logo & Brand */}
           <div className="flex items-center space-x-3 cursor-pointer" onClick={() => onTabChange('today')}>
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-700 via-amber-600 to-amber-500 flex items-center justify-center text-white shadow-md shadow-amber-600/20">
-              <Shirt className="w-5 h-5" />
-            </div>
+            <img
+              src="/icon.png"
+              alt="Trousseau"
+              className="w-10 h-10 rounded-xl shadow-md shadow-amber-900/20 object-cover border border-stone-800/40"
+            />
             <div>
               <span className="text-xl font-bold tracking-tight text-stone-900 dark:text-stone-100 font-serif">Trousseau</span>
             </div>

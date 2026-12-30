@@ -1,54 +1,42 @@
+<div align="center">
+
+<img src="docs/icon.png" width="96" height="96" alt="Trousseau Icon" style="border-radius: 22px;" />
+
 # Trousseau
 
-**Trousseau** is a privacy-first, self-hostable wardrobe catalog, outfit builder, wear/wash tracker, and styling assistant with weather-aware recommendations and a companion mobile app.
+**A private, self-hosted wardrobe manager, daily outfit planner, and laundry tracker — with a companion Android app.**
+
+[![Docker](https://img.shields.io/badge/Docker-GHCR-2496ED?logo=docker&logoColor=white)](https://github.com/theophilustex/Trousseau/pkgs/container/trousseau)
+[![License: MIT](https://img.shields.io/badge/License-MIT-amber.svg)](LICENSE)
+
+</div>
 
 ---
 
-## ✨ Features
+## Screenshots
 
-- 👔 **Wardrobe Management**: Catalog clothes with photos, categories (tops, bottoms, outerwear, footwear, accessories, one-piece, undergarments), brands, sizes, colors, and custom tags.
-- ✂️ **Private Local Background Removal**: Clean cutout silhouettes for clothes processed 100% locally on your host with zero external cloud calls.
-- 🎨 **Outfit Builder & Canvas**: Combine items into visual looks for different occasions (*casual, formal, business, sport, date night, party, loungewear*) with season tagging.
-- 🧺 **Wear & Wash Tracking**: Tracks how many times each item is worn. Items automatically flip to `Needs Wash` when their customizable wear threshold is exceeded (e.g. 2 wears for shirts, 4 for jeans, 15 for jackets).
-- 🧼 **Laundry Basket & 1-Click Wash**: See dirty clothes in one place and reset wear counters individually or via "Wash All Dirty".
-- 🌤️ **Weather Consideration**: Recommendations match your local temperature and precipitation using **Open-Meteo** (open source, no API key required, zero tracking).
-- 🔄 **Diversity & Anti-Repetition Engine**: Penalizes recently worn outfits and items to prevent wearing the same clothes in a short window while cycling through underutilized favorites.
-- 🧼 **Cleanliness Gate**: Outfits containing dirty items are strictly excluded from daily recommendations.
-- ⭐ **Multi-Perspective Ratings**: Rate outfits across three distinct categories:
-  - **Personal Assessment** (1–5 stars)
-  - **Spouse / Partner Feedback** (1–5 stars)
-  - **Friends & Peer Opinions** (1–5 stars)
-- 💬 **Style Comments & Community Sharing**: Leave notes on outfits to discuss styling choices or share outfits with household members on your instance.
-- 📱 **Companion Mobile App**: Glances at today's recommended outfit, alerts you to rain, and features a crucial **1-Tap Commitment ("I Wore This Today")** or quick outfit swapper.
-- 📦 **1-Click Backup & Portability**: Export your entire wardrobe, database records, wear logs, ratings, and original photos into a portable `.zip` archive, or restore it onto another instance.
+| Today's Outfit (Light) | Wardrobe & Cost-Per-Wear |
+| :---: | :---: |
+| ![Today's Outfit](docs/screenshots/web-today.png) | ![Wardrobe Inventory](docs/screenshots/web-wardrobe.png) |
+
+| Dark Mode | Mobile View |
+| :---: | :---: |
+| ![Dark Mode](docs/screenshots/web-dark.png) | <img src="docs/screenshots/mobile-today.png" width="240" alt="Mobile View" /> |
 
 ---
 
-## 🏗️ System Architecture
+## Highlights
 
-Trousseau is architected as a lightweight, modular TypeScript monorepo:
-
-```
-Trousseau/
-├── packages/
-│   └── shared/          # Types, Zod schemas, constants, and validation
-├── apps/
-│   ├── server/          # Fastify API, SQLite (better-sqlite3 + Drizzle ORM), Sharp
-│   ├── web/             # Responsive React 18, Vite, Tailwind CSS, Lucide icons
-│   └── mobile/          # React Native & Expo companion app with APK build config
-├── data/                # Persistent SQLite database and uploaded images
-├── Dockerfile           # Turnkey multi-stage production container
-└── docker-compose.yml   # Single-command self-hosting deployment
-```
+- **Daily Weather-Aware Outfits** — Ranks clean outfits by local weather (via Open-Meteo, no API key), rotation variety, and 14-day "Don't Repeat" event rules. Supports multiple outfits per day for multi-event schedules.
+- **Automatic Laundry Tracking** — Tracks wears per garment and moves items to the Laundry Bin automatically when they hit their wear limit.
+- **Wardrobe & Cost-Per-Wear Economics** — Catalog clothes with local AI background removal, track closet value, cost-per-wear, and declutter candidates.
+- **Style Calendar & Smart Packing** — Log outfits with event tags and mirror selfies, and generate minimal travel capsules with dirty-laundry warnings.
+- **Companion Android App** — Add clothes with your phone camera, browse Wardrobe/Outfits/Laundry, pull down to sync, and cache upcoming days offline for travel.
+- **100% Private & Portable** — Local SQLite database, zero telemetry, and 1-click full `.zip` backup & restore.
 
 ---
 
-## 🚀 Quick Start (Self-Hosting without Cloning the Repo)
-
-Users do **not** need to clone the repository to run Trousseau. Pre-built multi-architecture (`linux/amd64` and `linux/arm64`) Docker images are published to GitHub Container Registry.
-
-### Method 1: Download `docker-compose.yml` (Recommended)
-Create a directory, grab the single `docker-compose.yml` file, and start:
+## Quick Start (Docker)
 
 ```bash
 mkdir trousseau && cd trousseau
@@ -56,82 +44,58 @@ curl -O https://raw.githubusercontent.com/theophilustex/Trousseau/main/docker-co
 docker compose up -d
 ```
 
-### Method 2: Single `docker run` Command
+Open **`http://localhost:4000`** in your browser. All data and photos stay in `./data`.
+
+For Android, download **`trousseau.apk`** from the [Releases](https://github.com/theophilustex/Trousseau/releases) page and point it at your server URL.
+
+<details>
+<summary><strong>Alternative: Single <code>docker run</code> command</strong></summary>
+
 ```bash
 docker run -d \
   --name trousseau \
   -p 4000:4000 \
   -v $(pwd)/data:/app/data \
-  -e JWT_SECRET=change_me_to_a_random_secure_secret_string \
+  -e JWT_SECRET=change_me_to_a_random_secure_secret \
   --restart unless-stopped \
   ghcr.io/theophilustex/trousseau:latest
 ```
 
-Access the application in your browser at **`http://localhost:4000`**. Data and photos persist in `./data`.
+</details>
 
----
+<details>
+<summary><strong>Local Development & Testing</strong></summary>
 
-## 💻 Local Development
+**Prerequisites:** Node.js 20+ and `pnpm` (`corepack enable`).
 
-### Prerequisites
-- Node.js v20+ or v22+
-- `pnpm` (Corepack enabled: `corepack enable`)
-
-### Setup & Run
 ```bash
-# 1. Install dependencies across monorepo
 pnpm install
-
-# 2. Build shared package
 pnpm --filter @trousseau/shared run build
-
-# 3. Run server & web concurrently
 pnpm dev
 ```
-- **Web App**: `http://localhost:3000` (proxies `/api` and `/uploads` to port 4000)
-- **Backend API**: `http://localhost:4000`
 
-### Running Automated Tests
-```bash
-pnpm --filter @trousseau/server run test
-```
+- Web: `http://localhost:3000`
+- API: `http://localhost:4000`
+- Tests: `pnpm --filter @trousseau/server run test`
 
----
+</details>
 
-## 📱 Companion Mobile App & APK Generation
+<details>
+<summary><strong>Building the Android APK Locally</strong></summary>
 
-The mobile app is located in `apps/mobile` and connects to your Trousseau server via LAN IP (e.g. `http://192.168.1.50:4000`), reverse proxy domain, or Tailscale IP.
-
-### Generating an Android APK
-
-#### Method 1: Using EAS Build (Cloud / Fastest)
-```bash
-cd apps/mobile
-npm install -g eas-cli
-eas login
-eas build -p android --profile preview
-```
-This generates a direct `.apk` file ready to sideload on any Android device.
-
-#### Method 2: Local Offline Gradle Build
 ```bash
 cd apps/mobile
 npx expo prebuild --platform android
 cd android
 ./gradlew assembleRelease
 ```
-The compiled APK will be generated at:
-`apps/mobile/android/app/build/outputs/apk/release/app-release.apk`
+
+Output: `apps/mobile/android/app/build/outputs/apk/release/trousseau.apk`
+
+</details>
 
 ---
 
-## 🔒 Privacy & Open Source Principles
+## License
 
-- **Zero External Telemetry**: No tracking scripts, analytics, or third-party tracking cookies.
-- **Local SQLite Storage**: Uses SQLite with WAL (Write-Ahead Logging) for high performance and durability; all database records and images remain strictly on your disk.
-- **Privacy-Friendly Weather**: Weather forecasts are queried directly from Open-Meteo without registration or API keys and cached locally to minimize network calls.
-
----
-
-## 📄 License
-Open source under the MIT License.
+MIT

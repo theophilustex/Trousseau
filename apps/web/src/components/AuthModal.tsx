@@ -93,9 +93,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
     <div className="min-h-screen bg-stone-100 dark:bg-stone-950 flex items-center justify-center p-4 transition-colors">
       <div className="bg-white dark:bg-stone-900 rounded-3xl max-w-md w-full p-8 shadow-xl border border-stone-200 dark:border-stone-800 space-y-6">
         <div className="text-center space-y-2">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-amber-700 via-amber-600 to-amber-500 flex items-center justify-center text-white shadow-md mx-auto">
-            {mode === 'reset' ? <KeyRound className="w-7 h-7" /> : <Shirt className="w-7 h-7" />}
-          </div>
+          {mode === 'reset' ? (
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-amber-700 via-amber-600 to-amber-500 flex items-center justify-center text-white shadow-md mx-auto">
+              <KeyRound className="w-7 h-7" />
+            </div>
+          ) : (
+            <img
+              src="/icon.png"
+              alt="Trousseau"
+              className="w-16 h-16 rounded-2xl shadow-lg mx-auto object-cover border border-stone-800/30"
+            />
+          )}
           <h2 className="text-2xl font-bold font-serif text-stone-900 dark:text-stone-100">
             {mode === 'reset' ? 'Reset Your Password' : 'Welcome to Trousseau'}
           </h2>
